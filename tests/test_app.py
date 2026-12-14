@@ -1359,3 +1359,64 @@ def test_other_organization_holiday_not_excluded_from_business_days(client):
     }, follow_redirects=True)
 
     assert b">3<" in response.data
+
+
+def submit_request_for_manager(client):
+    register(client, "Twice Employee", "twiceemp@test.com", "pass12345", "Employee")
+    register(client, "Twice Manager", "twicemgr@test.com", "pass12345", "Manager")
+    with client.application.app_context():
+        manager_id = User.query.filter_by(email="twicemgr@test.com").first().id
+        employee = User.query.filter_by(email="twiceemp@test.com").first()
+        employee.manager_id = manager_id
+        db.session.commit()
+
+    login(client, "twiceemp@test.com", "pass12345")
+    client.post("/apply", data={
+        "leave_type": "Annual",
+        "start_date": "2026-08-03",
+        "end_date": "2026-08-05",
+        "reason": "Vacation"
+    })
+    client.get("/logout")
+
+    login(client, "twicemgr@test.com", "pass12345")
+    with client.application.app_context():
+        return LeaveRequest.query.filter_by(status="Pending").first().id
+
+
+def test_request_cannot_be_approved_twice(client):
+    request_id = submit_request_for_manager(client)
+
+    first = client.post(f"/manage/{request_id}/approve", data={"comment": "OK"})
+    assert first.status_code == 302
+    second = client.post(f"/manage/{request_id}/approve", data={"comment": "OK again"})
+    assert second.status_code == 400
+
+    with client.application.app_context():
+        employee = User.query.filter_by(email="twiceemp@test.com").first()
+        assert employee.leave_balance == 21
+        assert db.session.get(LeaveRequest, request_id).manager_comment == "OK"
+
+
+def test_approved_request_cannot_then_be_rejected(client):
+    request_id = submit_request_for_manager(client)
+
+    client.post(f"/manage/{request_id}/approve", data={"comment": "OK"})
+    response = client.post(f"/manage/{request_id}/reject", data={"comment": "Changed my mind"})
+    assert response.status_code == 400
+
+    with client.application.app_context():
+        assert db.session.get(LeaveRequest, request_id).status == "Approved"
+
+
+def test_rejected_request_cannot_then_be_approved(client):
+    request_id = submit_request_for_manager(client)
+
+    client.post(f"/manage/{request_id}/reject", data={"comment": "No"})
+    response = client.post(f"/manage/{request_id}/approve", data={"comment": "Actually yes"})
+    assert response.status_code == 400
+
+    with client.application.app_context():
+        employee = User.query.filter_by(email="twiceemp@test.com").first()
+        assert employee.leave_balance == 24
+        assert db.session.get(LeaveRequest, request_id).status == "Rejected"

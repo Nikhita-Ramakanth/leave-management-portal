@@ -334,6 +334,8 @@ def create_app(test_config=None):
         leave_request = LeaveRequest.query.get_or_404(request_id)
         if leave_request.user.manager_id != current_user.id:
             return error_response("Access denied - not your team member", 403)
+        if leave_request.status != "Pending":
+            return error_response(f"This request has already been {leave_request.status.lower()}", 400)
         days = calculate_business_days(
             leave_request.start_date, leave_request.end_date, leave_request.user.organization_id
         )
@@ -356,6 +358,8 @@ def create_app(test_config=None):
         leave_request = LeaveRequest.query.get_or_404(request_id)
         if leave_request.user.manager_id != current_user.id:
             return error_response("Access denied - not your team member", 403)
+        if leave_request.status != "Pending":
+            return error_response(f"This request has already been {leave_request.status.lower()}", 400)
         leave_request.status = "Rejected"
         leave_request.manager_comment = request.form.get("comment", "")
         db.session.commit()
