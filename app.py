@@ -103,17 +103,20 @@ class PasswordReset(db.Model):
     used = db.Column(db.Boolean, nullable=False, default=False)
 
 class Holiday(db.Model):
+    __table_args__ = (
+        db.UniqueConstraint("organization_id", "date", name="uq_holiday_org_date"),
+    )
     id = db.Column(db.Integer, primary_key=True)
-    date = db.Column(db.String(20), unique=True, nullable=False)
+    date = db.Column(db.String(20), nullable=False)
     name = db.Column(db.String(100), nullable=False)
     organization_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=False)
     organization = db.relationship("Organization", backref="holidays")
 
 
-def calculate_business_days(start_date_str, end_date_str):
+def calculate_business_days(start_date_str, end_date_str, organization_id):
     start = datetime.strptime(start_date_str, "%Y-%m-%d")
     end = datetime.strptime(end_date_str, "%Y-%m-%d")
-    holiday_dates = {h.date for h in Holiday.query.all()}
+    holiday_dates = {h.date for h in Holiday.query.filter_by(organization_id=organization_id).all()}
     business_days = 0
     current = start
     while current <= end:
@@ -192,7 +195,9 @@ def create_app(test_config=None):
         if request.method == "POST":
             if request.form["end_date"] < request.form["start_date"]:
                 return error_response("End date cannot be before start date", 400)
-            days_requested = calculate_business_days(request.form["start_date"], request.form["end_date"])
+            days_requested = calculate_business_days(
+                request.form["start_date"], request.form["end_date"], current_user.organization_id
+            )
             if days_requested > current_user.leave_balance:
                 return render_template(
                     "apply_denied.html",
@@ -218,7 +223,9 @@ def create_app(test_config=None):
                 )
 
             return redirect(f"/apply/success/{new_request.id}")
-        holidays_list = Holiday.query.order_by(Holiday.date).all()
+        holidays_list = Holiday.query.filter_by(
+            organization_id=current_user.organization_id
+        ).order_by(Holiday.date).all()
         return render_template("apply.html", holidays=holidays_list)
     @app.route("/apply/success/<int:request_id>")
     @login_required
@@ -226,7 +233,9 @@ def create_app(test_config=None):
         leave_request = LeaveRequest.query.get_or_404(request_id)
         if leave_request.user_id != current_user.id:
             return error_response("Access denied", 403)
-        days = calculate_business_days(leave_request.start_date, leave_request.end_date)
+        days = calculate_business_days(
+            leave_request.start_date, leave_request.end_date, current_user.organization_id
+        )
         return render_template(
             "apply_success.html",
             name=current_user.name,
@@ -235,6 +244,10 @@ def create_app(test_config=None):
             end_date=leave_request.end_date,
             days=days
         )
+    def org_calc_days(start_date_str, end_date_str):
+        # Used by templates: counts days using the logged-in user's organization holidays
+        return calculate_business_days(start_date_str, end_date_str, current_user.organization_id)
+
     @app.route("/requests")
     @login_required
     def view_requests():
@@ -247,7 +260,7 @@ def create_app(test_config=None):
             "requests.html",
             my_requests=my_requests,
             team_requests=team_requests,
-            calc_days=calculate_business_days
+            calc_days=org_calc_days
         )
 
     @app.route("/register", methods=["GET", "POST"])
@@ -313,7 +326,7 @@ def create_app(test_config=None):
             LeaveRequest.user_id.in_(team_ids),
             LeaveRequest.status == "Pending"
         ).all()
-        return render_template("manage_requests.html", requests=pending, calc_days=calculate_business_days)
+        return render_template("manage_requests.html", requests=pending, calc_days=org_calc_days)
 
     @app.route("/manage/<int:request_id>/approve", methods=["POST"])
     @login_required
@@ -321,7 +334,9 @@ def create_app(test_config=None):
         leave_request = LeaveRequest.query.get_or_404(request_id)
         if leave_request.user.manager_id != current_user.id:
             return error_response("Access denied - not your team member", 403)
-        days = calculate_business_days(leave_request.start_date, leave_request.end_date)
+        days = calculate_business_days(
+            leave_request.start_date, leave_request.end_date, leave_request.user.organization_id
+        )
         leave_request.user.leave_balance -= days
         leave_request.status = "Approved"
         leave_request.manager_comment = request.form.get("comment", "")
@@ -359,6 +374,12 @@ def create_app(test_config=None):
         if current_user.role != "Admin":
             return error_response("Access denied - Admins only", 403)
         if request.method == "POST":
+            already_exists = Holiday.query.filter_by(
+                organization_id=current_user.organization_id,
+                date=request.form["date"]
+            ).first()
+            if already_exists:
+                return error_response("A holiday already exists on this date", 400)
             new_holiday = Holiday(
                 date=request.form["date"],
                 name=request.form["name"],
@@ -366,7 +387,9 @@ def create_app(test_config=None):
             )
             db.session.add(new_holiday)
             db.session.commit()
-        all_holidays = Holiday.query.order_by(Holiday.date).all()
+        all_holidays = Holiday.query.filter_by(
+            organization_id=current_user.organization_id
+        ).order_by(Holiday.date).all()
         return render_template("holidays.html", holidays=all_holidays)
     @app.route("/users")
     @login_required

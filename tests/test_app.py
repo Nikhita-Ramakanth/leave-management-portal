@@ -410,14 +410,8 @@ def test_admin_can_add_and_view_holidays(client):
 def test_holiday_excluded_from_business_day_count(client):
     register(client, "HR Admin2", "hradmin2@test.com", "pass12345", "Employee")
     with client.application.app_context():
-        from app import Organization
-        org = Organization(name="Test Org 2")
-        db.session.add(org)
-        db.session.commit()
-
         admin = User.query.filter_by(email="hradmin2@test.com").first()
         admin.role = "Admin"
-        admin.organization_id = org.id
         db.session.commit()
     login(client, "hradmin2@test.com", "pass12345")
     client.post("/holidays", data={
@@ -1282,3 +1276,86 @@ def test_admin_cannot_set_manager_from_other_organization(client):
         from app import Invite
         assert db.session.get(User, own_employee_id).manager_id is None
         assert Invite.query.filter_by(email="newhire@test.com").first() is None
+
+
+def setup_two_org_admins(client):
+    register(client, "Org A HR", "orgahr@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        from app import Organization
+        admin_a = User.query.filter_by(email="orgahr@test.com").first()
+        admin_a.role = "Admin"
+
+        org_b = Organization(name="Org B")
+        db.session.add(org_b)
+        db.session.commit()
+
+        from werkzeug.security import generate_password_hash
+        admin_b = User(
+            name="Org B HR",
+            email="orgbhr@test.com",
+            password_hash=generate_password_hash("pass12345"),
+            role="Admin",
+            organization_id=org_b.id
+        )
+        db.session.add(admin_b)
+        db.session.commit()
+
+
+def test_holidays_page_only_shows_own_organization_holidays(client):
+    setup_two_org_admins(client)
+
+    login(client, "orgbhr@test.com", "pass12345")
+    client.post("/holidays", data={"date": "2027-01-26", "name": "Org B Only Holiday"})
+    client.get("/logout")
+
+    login(client, "orgahr@test.com", "pass12345")
+    response = client.get("/holidays")
+    assert b"Org B Only Holiday" not in response.data
+
+
+def test_two_organizations_can_add_holiday_on_same_date(client):
+    setup_two_org_admins(client)
+
+    login(client, "orgahr@test.com", "pass12345")
+    response = client.post("/holidays", data={"date": "2027-01-01", "name": "New Year A"})
+    assert response.status_code == 200
+    client.get("/logout")
+
+    login(client, "orgbhr@test.com", "pass12345")
+    response = client.post("/holidays", data={"date": "2027-01-01", "name": "New Year B"})
+    assert response.status_code == 200
+
+    with client.application.app_context():
+        from app import Holiday
+        assert Holiday.query.filter_by(date="2027-01-01").count() == 2
+
+
+def test_duplicate_holiday_date_in_same_organization_rejected(client):
+    setup_two_org_admins(client)
+    login(client, "orgahr@test.com", "pass12345")
+
+    client.post("/holidays", data={"date": "2027-01-01", "name": "New Year"})
+    response = client.post("/holidays", data={"date": "2027-01-01", "name": "New Year again"})
+    assert response.status_code == 400
+
+
+def test_other_organization_holiday_not_excluded_from_business_days(client):
+    setup_two_org_admins(client)
+
+    login(client, "orgbhr@test.com", "pass12345")
+    client.post("/holidays", data={"date": "2026-08-19", "name": "Org B Holiday"})
+    client.get("/logout")
+
+    register(client, "Org A Employee", "orgaemployee@test.com", "pass12345", "Employee")
+    login(client, "orgaemployee@test.com", "pass12345")
+
+    # Mon Aug 17 -> Wed Aug 19 (2026). Aug 19 is only a holiday in Org B,
+    # so for an Org A employee it is still 3 business days.
+    response = client.post("/apply", data={
+        "leave_type": "Casual",
+        "start_date": "2026-08-17",
+        "end_date": "2026-08-19",
+        "reason": "Testing holiday isolation"
+    }, follow_redirects=True)
+
+    assert b">3<" in response.data
