@@ -7,6 +7,7 @@
     <p class="subtitle">Set up their account details. They'll only need to set a password.</p>
 
     <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="name">Full name</label>
         <input type="text" id="name" name="name" placeholder="Jordan Lee" required>
 

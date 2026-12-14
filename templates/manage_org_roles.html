@@ -7,6 +7,7 @@
     <p class="subtitle">Listed from the top of the organization down. Higher numbers sit above lower ones.</p>
 
     <form method="POST" style="display: flex; gap: 10px; align-items: flex-end;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div style="flex: 1;">
             <label for="title">Role title</label>
             <input type="text" id="title" name="title" placeholder="Team Lead" required>
@@ -42,6 +43,7 @@
                 <td class="mono">{{ role.level }}</td>
                 <td>
                     <form method="POST" action="/super-admin/organizations/{{ org.id }}/roles/{{ role.id }}/delete" style="margin: 0;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn-danger btn-sm">Delete</button>
                     </form>
                 </td>

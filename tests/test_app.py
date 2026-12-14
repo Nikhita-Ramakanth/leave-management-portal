@@ -9,7 +9,8 @@ def client(monkeypatch):
 
     app = create_app({
         "TESTING": True,
-        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"
+        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+        "WTF_CSRF_ENABLED": False
     })
 
     with app.test_client() as client:
@@ -1420,3 +1421,64 @@ def test_rejected_request_cannot_then_be_approved(client):
         employee = User.query.filter_by(email="twiceemp@test.com").first()
         assert employee.leave_balance == 24
         assert db.session.get(LeaveRequest, request_id).status == "Rejected"
+
+
+@pytest.fixture
+def csrf_client(monkeypatch):
+    # Same as client, but with CSRF protection switched on like in production
+    monkeypatch.delenv("SMTP_EMAIL", raising=False)
+    monkeypatch.delenv("SMTP_APP_PASSWORD", raising=False)
+
+    app = create_app({
+        "TESTING": True,
+        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+        "WTF_CSRF_ENABLED": True
+    })
+
+    with app.test_client() as csrf_client:
+        with app.app_context():
+            db.create_all()
+        yield csrf_client
+
+
+def add_user_directly(csrf_client):
+    # register() submits a form, which would itself need a token, so create the user in the database instead
+    from werkzeug.security import generate_password_hash
+    with csrf_client.application.app_context():
+        db.session.add(User(
+            name="Csrf User",
+            email="csrfuser@test.com",
+            password_hash=generate_password_hash("pass12345")
+        ))
+        db.session.commit()
+
+
+def test_login_form_includes_csrf_token(csrf_client):
+    response = csrf_client.get("/login")
+    assert b'name="csrf_token"' in response.data
+
+
+def test_post_without_csrf_token_is_rejected(csrf_client):
+    add_user_directly(csrf_client)
+
+    response = csrf_client.post("/login", data={
+        "email": "csrfuser@test.com",
+        "password": "pass12345"
+    })
+    assert response.status_code == 400
+    assert b"This form has expired" in response.data
+
+
+def test_post_with_csrf_token_is_accepted(csrf_client):
+    import re
+    add_user_directly(csrf_client)
+
+    page = csrf_client.get("/login")
+    token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+
+    response = csrf_client.post("/login", data={
+        "email": "csrfuser@test.com",
+        "password": "pass12345",
+        "csrf_token": token
+    })
+    assert response.status_code == 302

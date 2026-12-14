@@ -5,6 +5,7 @@
 <div class="card" style="max-width: 480px;">
     <h1>Add a holiday</h1>
     <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="date">Date</label>
         <input type="date" id="date" name="date" required>
 

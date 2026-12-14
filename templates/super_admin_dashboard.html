@@ -65,6 +65,7 @@
 
                 <a href="/super-admin/organizations/{{ org.id }}/edit" class="btn-ghost btn-sm">Edit</a>
                 <form method="POST" action="/super-admin/organizations/{{ org.id }}/toggle-active" style="margin: 0;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     {% if org.is_active %}
                     <button type="submit" class="btn-ghost btn-sm">Deactivate</button>
                     {% else %}

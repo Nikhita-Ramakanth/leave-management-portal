@@ -11,6 +11,7 @@
         <div class="card" style="margin-bottom: 0;">
             <h3 style="margin-bottom: 16px;">{{ u.name }}</h3>
             <form method="POST" action="/users/{{ u.id }}/update">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
                     <div>
                         <label for="email-{{ u.id }}">Email</label>

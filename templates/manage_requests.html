@@ -33,10 +33,12 @@
             <td>{{ r.reason or "—" }}</td>
             <td style="min-width: 220px;">
                 <form method="POST" action="/manage/{{ r.id }}/approve" style="margin-bottom: 6px;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="text" name="comment" placeholder="Optional comment" style="margin-bottom: 6px;">
                     <button type="submit" style="width: 100%;">Approve</button>
                 </form>
                 <form method="POST" action="/manage/{{ r.id }}/reject">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="text" name="comment" placeholder="Reason for rejection" style="margin-bottom: 6px;">
                     <button type="submit" class="btn-danger" style="width: 100%;">Reject</button>
                 </form>

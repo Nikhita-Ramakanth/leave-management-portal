@@ -7,6 +7,7 @@
     <p class="subtitle">Your balance: {{ current_user.leave_balance }} days</p>
 
     <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="leave_type">Leave type</label>
         <select id="leave_type" name="leave_type">
             <option value="Sick">Sick leave</option>

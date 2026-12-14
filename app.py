@@ -4,11 +4,13 @@ from email.mime.text import MIMEText
 from flask import Flask, render_template, request, redirect
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
+from flask_wtf.csrf import CSRFProtect, CSRFError
 from flask_login import LoginManager, login_user, logout_user, UserMixin, login_required, current_user
 from datetime import datetime, timedelta
 from werkzeug.security import generate_password_hash, check_password_hash
 
 db = SQLAlchemy()
+csrf = CSRFProtect()
 
 ROLES = ["Employee", "Manager", "Senior Manager", "Head of Practice", "Admin"]
 PUBLIC_ROLES = ["Employee", "Manager", "Senior Manager", "Head of Practice"]
@@ -172,6 +174,13 @@ def create_app(test_config=None):
     Migrate(app, db)
 
     app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-key-change-later")
+
+    # Every POST form must include the hidden csrf_token field
+    csrf.init_app(app)
+
+    @app.errorhandler(CSRFError)
+    def handle_csrf_error(e):
+        return error_response("This form has expired. Please go back, refresh the page and try again.", 400)
 
     login_manager = LoginManager()
     login_manager.init_app(app)
