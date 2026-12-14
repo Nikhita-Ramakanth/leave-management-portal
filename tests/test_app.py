@@ -1191,3 +1191,94 @@ def test_reset_password_token_cannot_be_reused(client):
 def test_reset_password_with_invalid_token_rejected(client):
     response = client.get("/reset-password?token=not-a-real-token")
     assert response.status_code == 400
+    
+
+def setup_admin_and_user_in_other_org(client):
+    register(client, "Org A Admin", "orgaadmin@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        from app import Organization, OrgRole, db
+        admin = User.query.filter_by(email="orgaadmin@test.com").first()
+        admin.role = "Admin"
+        own_role = OrgRole(organization_id=admin.organization_id, title="Own Role", level=1)
+        db.session.add(own_role)
+
+        other_org = Organization(name="Org B")
+        db.session.add(other_org)
+        db.session.commit()
+
+        outsider = User(
+            name="Org B User",
+            email="orgbuser@test.com",
+            password_hash="not-used",
+            role="Employee",
+            organization_id=other_org.id
+        )
+        db.session.add(outsider)
+        db.session.commit()
+        return outsider.id, own_role.id
+
+
+def test_admin_cannot_promote_user_in_other_organization(client):
+    outsider_id, _ = setup_admin_and_user_in_other_org(client)
+    login(client, "orgaadmin@test.com", "pass12345")
+
+    response = client.post(f"/users/{outsider_id}/promote-admin")
+    assert response.status_code == 404
+
+    with client.application.app_context():
+        assert db.session.get(User, outsider_id).role == "Employee"
+
+
+def test_admin_cannot_update_user_in_other_organization(client):
+    outsider_id, own_role_id = setup_admin_and_user_in_other_org(client)
+    login(client, "orgaadmin@test.com", "pass12345")
+
+    response = client.post(f"/users/{outsider_id}/update", data={
+        "email": "hijacked@test.com",
+        "org_role_id": own_role_id
+    })
+    assert response.status_code == 404
+
+    with client.application.app_context():
+        assert db.session.get(User, outsider_id).email == "orgbuser@test.com"
+
+
+def test_admin_cannot_reassign_user_in_other_organization(client):
+    outsider_id, _ = setup_admin_and_user_in_other_org(client)
+    with client.application.app_context():
+        admin_id = User.query.filter_by(email="orgaadmin@test.com").first().id
+    login(client, "orgaadmin@test.com", "pass12345")
+
+    response = client.post(f"/users/{outsider_id}/reassign", data={"manager_id": admin_id})
+    assert response.status_code == 404
+
+    with client.application.app_context():
+        assert db.session.get(User, outsider_id).manager_id is None
+
+
+def test_admin_cannot_set_manager_from_other_organization(client):
+    outsider_id, own_role_id = setup_admin_and_user_in_other_org(client)
+    register(client, "Own Employee", "ownemployee@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        own_employee_id = User.query.filter_by(email="ownemployee@test.com").first().id
+    login(client, "orgaadmin@test.com", "pass12345")
+
+    response = client.post(f"/users/{own_employee_id}/update", data={
+        "email": "ownemployee@test.com",
+        "org_role_id": own_role_id,
+        "manager_id": outsider_id
+    })
+    assert response.status_code == 400
+
+    response = client.post("/invite", data={
+        "name": "New Hire",
+        "email": "newhire@test.com",
+        "org_role_id": own_role_id,
+        "manager_id": outsider_id
+    })
+    assert response.status_code == 400
+
+    with client.application.app_context():
+        from app import Invite
+        assert db.session.get(User, own_employee_id).manager_id is None
+        assert Invite.query.filter_by(email="newhire@test.com").first() is None

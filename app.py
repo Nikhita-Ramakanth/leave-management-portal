@@ -15,6 +15,14 @@ PUBLIC_ROLES = ["Employee", "Manager", "Senior Manager", "Head of Practice"]
 PRACTICES = ["Human Resources", "Finance", "Development", "Testing"]
 
 
+def get_user_in_my_org(user_id):
+    """Return the user only if they belong to the logged-in admin's organization."""
+    user = db.session.get(User, int(user_id))
+    if user is None or user.organization_id != current_user.organization_id:
+        return None
+    return user
+
+
 def error_response(message, status_code=400):
     titles = {400: "Invalid request", 403: "Access denied", 404: "Not found"}
     title = titles.get(status_code, "Something went wrong")
@@ -378,14 +386,14 @@ def create_app(test_config=None):
     def reassign_user(user_id):
         if current_user.role != "Admin":
             return error_response("Access denied - Admins only", 403)
-        user_to_update = db.session.get(User, user_id)
+        user_to_update = get_user_in_my_org(user_id)
         if user_to_update is None:
             return error_response("User not found", 404)
 
         new_manager_id = request.form.get("manager_id") or None
 
         if new_manager_id:
-            new_manager = db.session.get(User, int(new_manager_id))
+            new_manager = get_user_in_my_org(new_manager_id)
             if new_manager is None or new_manager.org_practice_id != user_to_update.org_practice_id:
                 return error_response("Invalid selection: manager must belong to the same department", 400)
             if int(new_manager_id) == user_to_update.id:
@@ -400,7 +408,7 @@ def create_app(test_config=None):
     def promote_admin(user_id):
         if current_user.role != "Admin":
             return error_response("Access denied - Admins only", 403)
-        user_to_promote = db.session.get(User, user_id)
+        user_to_promote = get_user_in_my_org(user_id)
         if user_to_promote is None:
             return error_response("User not found", 404)
         user_to_promote.role = "Admin"
@@ -412,7 +420,7 @@ def create_app(test_config=None):
     def update_user(user_id):
         if current_user.role != "Admin":
             return error_response("Access denied - Admins only", 403)
-        user_to_update = db.session.get(User, user_id)
+        user_to_update = get_user_in_my_org(user_id)
         if user_to_update is None:
             return error_response("User not found", 404)
 
@@ -431,7 +439,7 @@ def create_app(test_config=None):
         if manager_id:
             if int(manager_id) == user_to_update.id:
                 return error_response("A user cannot report to themselves", 400)
-            new_manager = db.session.get(User, int(manager_id))
+            new_manager = get_user_in_my_org(manager_id)
             if new_manager is None or new_manager.role == "Admin":
                 return error_response("Invalid manager selection", 400)
             submitted_practice_id = int(org_practice_id) if org_practice_id else None
@@ -608,7 +616,7 @@ def create_app(test_config=None):
             manager_id = request.form.get("manager_id") or None
 
             if manager_id:
-                selected_manager = db.session.get(User, int(manager_id))
+                selected_manager = get_user_in_my_org(manager_id)
                 if selected_manager is None:
                     return error_response("Invalid manager selection", 400)
                 manager_practice_id = selected_manager.org_practice_id
