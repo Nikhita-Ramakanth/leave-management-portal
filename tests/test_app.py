@@ -1532,5 +1532,157 @@ def test_app_uses_secret_key_from_environment(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "a-test-key-from-the-environment")
     app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"})
     assert app.config["SECRET_KEY"] == "a-test-key-from-the-environment"
-
+ 
+ 
+def make_admin_and_employee(client):
+    register(client, "Deact Admin", "deactadmin@test.com", "pass12345", "Employee")
+    register(client, "Deact Employee", "deactemp@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        admin = User.query.filter_by(email="deactadmin@test.com").first()
+        admin.role = "Admin"
+        db.session.commit()
+        return User.query.filter_by(email="deactemp@test.com").first().id
+ 
+ 
+def test_admin_can_deactivate_and_reactivate_user(client):
+    employee_id = make_admin_and_employee(client)
+    login(client, "deactadmin@test.com", "pass12345")
+ 
+    response = client.post(f"/users/{employee_id}/deactivate")
+    assert response.status_code == 302
+    with client.application.app_context():
+        assert db.session.get(User, employee_id).is_active is False
+ 
+    response = client.post(f"/users/{employee_id}/reactivate")
+    assert response.status_code == 302
+    with client.application.app_context():
+        assert db.session.get(User, employee_id).is_active is True
+ 
+ 
+def test_deactivated_user_cannot_log_in(client):
+    employee_id = make_admin_and_employee(client)
+    with client.application.app_context():
+        db.session.get(User, employee_id).is_active = False
+        db.session.commit()
+ 
+    response = login(client, "deactemp@test.com", "pass12345")
+    assert response.status_code == 403
+    assert b"deactivated" in response.data
+ 
+ 
+def test_deactivated_user_is_logged_out_on_next_click(client):
+    employee_id = make_admin_and_employee(client)
+    login(client, "deactemp@test.com", "pass12345")
+    assert client.get("/apply").status_code == 200
+ 
+    with client.application.app_context():
+        db.session.get(User, employee_id).is_active = False
+        db.session.commit()
+ 
+    response = client.get("/apply")
+    assert response.status_code == 302
+    assert "/login" in response.headers["Location"]
+ 
+ 
+def test_user_in_deactivated_organization_cannot_log_in(client):
+    make_admin_and_employee(client)
+    with client.application.app_context():
+        from app import Organization
+        employee = User.query.filter_by(email="deactemp@test.com").first()
+        db.session.get(Organization, employee.organization_id).is_active = False
+        db.session.commit()
+ 
+    response = login(client, "deactemp@test.com", "pass12345")
+    assert response.status_code == 403
+ 
+ 
+def test_admin_cannot_deactivate_themselves(client):
+    make_admin_and_employee(client)
+    with client.application.app_context():
+        admin_id = User.query.filter_by(email="deactadmin@test.com").first().id
+    login(client, "deactadmin@test.com", "pass12345")
+ 
+    response = client.post(f"/users/{admin_id}/deactivate")
+    assert response.status_code == 400
+    with client.application.app_context():
+        assert db.session.get(User, admin_id).is_active is True
+ 
+ 
+def test_non_admin_cannot_deactivate_users(client):
+    make_admin_and_employee(client)
+    with client.application.app_context():
+        admin_id = User.query.filter_by(email="deactadmin@test.com").first().id
+    login(client, "deactemp@test.com", "pass12345")
+ 
+    response = client.post(f"/users/{admin_id}/deactivate")
+    assert response.status_code == 403
+ 
+ 
+def test_cannot_deactivate_manager_with_active_team(client):
+    employee_id = make_admin_and_employee(client)
+    register(client, "Deact Manager", "deactmgr@test.com", "pass12345", "Manager")
+    with client.application.app_context():
+        manager = User.query.filter_by(email="deactmgr@test.com").first()
+        manager_id = manager.id
+        db.session.get(User, employee_id).manager_id = manager_id
+        db.session.commit()
+    login(client, "deactadmin@test.com", "pass12345")
+ 
+    response = client.post(f"/users/{manager_id}/deactivate")
+    assert response.status_code == 400
+    with client.application.app_context():
+        assert db.session.get(User, manager_id).is_active is True
+ 
+ 
+def test_admin_cannot_deactivate_user_in_other_organization(client):
+    outsider_id, _ = setup_admin_and_user_in_other_org(client)
+    login(client, "orgaadmin@test.com", "pass12345")
+ 
+    response = client.post(f"/users/{outsider_id}/deactivate")
+    assert response.status_code == 404
+    with client.application.app_context():
+        assert db.session.get(User, outsider_id).is_active is True
+ 
+ 
+def test_forgot_password_sends_nothing_for_deactivated_user(client):
+    employee_id = make_admin_and_employee(client)
+    with client.application.app_context():
+        db.session.get(User, employee_id).is_active = False
+        db.session.commit()
+ 
+    response = client.post("/forgot-password", data={"email": "deactemp@test.com"})
+    assert response.status_code == 200
+ 
+    with client.application.app_context():
+        from app import PasswordReset
+        assert PasswordReset.query.filter_by(user_id=employee_id).first() is None
+ 
+ 
+def test_deactivated_user_cannot_be_chosen_as_manager(client):
+    employee_id = make_admin_and_employee(client)
+    register(client, "Old Manager", "oldmgr@test.com", "pass12345", "Manager")
+    with client.application.app_context():
+        from app import OrgRole
+        old_manager = User.query.filter_by(email="oldmgr@test.com").first()
+        old_manager.is_active = False
+        db.session.commit()
+        old_manager_id = old_manager.id
+        employee_role_id = OrgRole.query.filter_by(title="Employee").first().id
+    login(client, "deactadmin@test.com", "pass12345")
+ 
+    response = client.post(f"/users/{employee_id}/update", data={
+        "email": "deactemp@test.com",
+        "org_role_id": employee_role_id,
+        "manager_id": old_manager_id
+    })
+    assert response.status_code == 400
+ 
+    response = client.post("/invite", data={
+        "name": "New Starter",
+        "email": "newstarter@test.com",
+        "org_role_id": employee_role_id,
+        "manager_id": old_manager_id
+    })
+    assert response.status_code == 400
+ 
     

@@ -19,6 +19,15 @@ PUBLIC_ROLES = ["Employee", "Manager", "Senior Manager", "Head of Practice"]
 PRACTICES = ["Human Resources", "Finance", "Development", "Testing"]
 
 
+def can_log_in(user):
+    """A user can use the app only if their account and their organization are both active."""
+    if not user.is_active:
+        return False
+    if user.organization is not None and not user.organization.is_active:
+        return False
+    return True
+
+
 def get_user_in_my_org(user_id):
     """Return the user only if they belong to the logged-in admin's organization."""
     user = db.session.get(User, int(user_id))
@@ -161,6 +170,8 @@ class User(UserMixin, db.Model):
     organization = db.relationship("Organization", backref="users")
     org_role_id = db.Column(db.Integer, db.ForeignKey("org_role.id"), nullable=True)
     org_role = db.relationship("OrgRole", backref="users")
+    # Replaces Flask-Login's built-in is_active (always True) with a real, stored flag
+    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
 
 def create_app(test_config=None):
     app = Flask(__name__)
@@ -208,7 +219,11 @@ def create_app(test_config=None):
 
     @login_manager.user_loader
     def load_user(user_id):
-        return db.session.get(User, int(user_id))
+        user = db.session.get(User, int(user_id))
+        # A deactivated user (or org) is logged out on their very next click
+        if user is None or not can_log_in(user):
+            return None
+        return user
 
     @app.route("/")
     def home():
@@ -333,6 +348,8 @@ def create_app(test_config=None):
         if request.method == "POST":
             user = User.query.filter_by(email=request.form["email"]).first()
             if user and check_password_hash(user.password_hash, request.form["password"]):
+                if not can_log_in(user):
+                    return error_response("This account has been deactivated. Please contact your administrator.", 403)
                 login_user(user)
                 if user.is_super_admin:
                     return redirect("/super-admin")
@@ -450,7 +467,9 @@ def create_app(test_config=None):
 
         if new_manager_id:
             new_manager = get_user_in_my_org(new_manager_id)
-            if new_manager is None or new_manager.org_practice_id != user_to_update.org_practice_id:
+            if new_manager is None or not new_manager.is_active:
+                return error_response("Invalid manager selection", 400)
+            if new_manager.org_practice_id != user_to_update.org_practice_id:
                 return error_response("Invalid selection: manager must belong to the same department", 400)
             if int(new_manager_id) == user_to_update.id:
                 return error_response("A user cannot report to themselves", 400)
@@ -468,6 +487,34 @@ def create_app(test_config=None):
         if user_to_promote is None:
             return error_response("User not found", 404)
         user_to_promote.role = "Admin"
+        db.session.commit()
+        return redirect("/users")
+
+    @app.route("/users/<int:user_id>/deactivate", methods=["POST"])
+    @login_required
+    def deactivate_user(user_id):
+        if current_user.role != "Admin":
+            return error_response("Access denied - Admins only", 403)
+        user_to_change = get_user_in_my_org(user_id)
+        if user_to_change is None:
+            return error_response("User not found", 404)
+        if user_to_change.id == current_user.id:
+            return error_response("You cannot deactivate your own account", 400)
+        if any(member.is_active for member in user_to_change.team_members):
+            return error_response("This person still has team members. Reassign them to another manager first.", 400)
+        user_to_change.is_active = False
+        db.session.commit()
+        return redirect("/users")
+
+    @app.route("/users/<int:user_id>/reactivate", methods=["POST"])
+    @login_required
+    def reactivate_user(user_id):
+        if current_user.role != "Admin":
+            return error_response("Access denied - Admins only", 403)
+        user_to_change = get_user_in_my_org(user_id)
+        if user_to_change is None:
+            return error_response("User not found", 404)
+        user_to_change.is_active = True
         db.session.commit()
         return redirect("/users")
 
@@ -496,7 +543,7 @@ def create_app(test_config=None):
             if int(manager_id) == user_to_update.id:
                 return error_response("A user cannot report to themselves", 400)
             new_manager = get_user_in_my_org(manager_id)
-            if new_manager is None or new_manager.role == "Admin":
+            if new_manager is None or new_manager.role == "Admin" or not new_manager.is_active:
                 return error_response("Invalid manager selection", 400)
             submitted_practice_id = int(org_practice_id) if org_practice_id else None
             if new_manager.org_practice_id != submitted_practice_id:
@@ -673,7 +720,7 @@ def create_app(test_config=None):
 
             if manager_id:
                 selected_manager = get_user_in_my_org(manager_id)
-                if selected_manager is None:
+                if selected_manager is None or not selected_manager.is_active:
                     return error_response("Invalid manager selection", 400)
                 manager_practice_id = selected_manager.org_practice_id
                 submitted_practice_id = int(org_practice_id) if org_practice_id else None
@@ -713,7 +760,8 @@ def create_app(test_config=None):
         potential_managers = User.query.filter(
             User.organization_id == current_user.organization_id,
             User.role != "Admin",
-            User.org_role_id.isnot(None)
+            User.org_role_id.isnot(None),
+            User.is_active.is_(True)
         ).all()
         potential_managers = [
             m for m in potential_managers
@@ -729,7 +777,7 @@ def create_app(test_config=None):
     def forgot_password():
         if request.method == "POST":
             user = User.query.filter_by(email=request.form["email"]).first()
-            if user:
+            if user and can_log_in(user):
                 import secrets as secrets_module
                 token = secrets_module.token_urlsafe(32)
                 reset = PasswordReset(

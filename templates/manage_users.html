@@ -9,7 +9,7 @@
     <div class="org-list">
         {% for u in users %}
         <div class="card" style="margin-bottom: 0;">
-            <h3 style="margin-bottom: 16px;">{{ u.name }}</h3>
+            <h3 style="margin-bottom: 16px;">{{ u.name }}{% if not u.is_active %} <span class="muted">(deactivated)</span>{% endif %}</h3>
             <form method="POST" action="/users/{{ u.id }}/update">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
@@ -42,7 +42,7 @@
                         <select id="manager_id-{{ u.id }}" name="manager_id">
                             <option value="">None / top of hierarchy</option>
                             {% for m in users %}
-                                {% if m.id != u.id and m.role != "Admin" %}
+                                {% if m.id != u.id and m.role != "Admin" and (m.is_active or u.manager_id == m.id) %}
                                 <option value="{{ m.id }}" {% if u.manager_id == m.id %}selected{% endif %}>{{ m.name }} ({{ m.org_role.title if m.org_role else "—" }})</option>
                                 {% endif %}
                             {% endfor %}
@@ -52,6 +52,18 @@
 
                 <button type="submit" style="margin-top: 16px;">Save changes</button>
             </form>
+
+            {% if u.is_active %}
+            <form method="POST" action="/users/{{ u.id }}/deactivate" style="margin-top: 12px;" onsubmit="return confirm('Deactivate this person? They will no longer be able to log in.');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn-danger">Deactivate</button>
+            </form>
+            {% else %}
+            <form method="POST" action="/users/{{ u.id }}/reactivate" style="margin-top: 12px;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit">Reactivate</button>
+            </form>
+            {% endif %}
         </div>
         {% endfor %}
     </div>
