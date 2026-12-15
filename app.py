@@ -1,4 +1,5 @@
 import os
+import secrets
 import smtplib
 from email.mime.text import MIMEText
 from flask import Flask, render_template, request, redirect
@@ -8,6 +9,7 @@ from flask_wtf.csrf import CSRFProtect, CSRFError
 from flask_login import LoginManager, login_user, logout_user, UserMixin, login_required, current_user
 from datetime import datetime, timedelta
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 db = SQLAlchemy()
 csrf = CSRFProtect()
@@ -173,7 +175,25 @@ def create_app(test_config=None):
     db.init_app(app)
     Migrate(app, db)
 
-    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-key-change-later")
+    secret_key = os.environ.get("SECRET_KEY")
+    if not secret_key:
+        # Never fall back to a fixed, guessable key. A random key is safe but changes on
+        # every restart, which logs everyone out, so production must set SECRET_KEY.
+        print("WARNING: SECRET_KEY is not set - using a temporary random key. Everyone is logged out on restart.")
+        secret_key = secrets.token_hex(32)
+    app.config["SECRET_KEY"] = secret_key
+
+    # Cookies: only sent over HTTPS, hidden from JavaScript, and not sent on cross-site requests
+    app.config["SESSION_COOKIE_SECURE"] = True
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["REMEMBER_COOKIE_SECURE"] = True
+    app.config["REMEMBER_COOKIE_HTTPONLY"] = True
+    app.config["REMEMBER_COOKIE_SAMESITE"] = "Lax"
+
+    # Nginx sits in front of the app. Trust its X-Forwarded-For / X-Forwarded-Proto headers
+    # so the app knows the visitor used https and builds https:// links in emails.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 
     # Every POST form must include the hidden csrf_token field
     csrf.init_app(app)

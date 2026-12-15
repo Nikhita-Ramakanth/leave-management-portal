@@ -1482,3 +1482,55 @@ def test_post_with_csrf_token_is_accepted(csrf_client):
         "csrf_token": token
     })
     assert response.status_code == 302
+
+
+def test_session_cookie_is_secure_httponly_and_lax(client):
+    register(client, "Cookie User", "cookieuser@test.com", "pass12345", "Employee")
+    response = login(client, "cookieuser@test.com", "pass12345")
+
+    cookie_header = response.headers.get("Set-Cookie", "")
+    assert "session=" in cookie_header
+    assert "Secure" in cookie_header
+    assert "HttpOnly" in cookie_header
+    assert "SameSite=Lax" in cookie_header
+
+
+def test_invite_link_uses_https_behind_nginx(client):
+    register(client, "Proxy Admin", "proxyadmin@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        from app import OrgRole
+        admin = User.query.filter_by(email="proxyadmin@test.com").first()
+        admin.role = "Admin"
+        role = OrgRole(organization_id=admin.organization_id, title="Proxy Role", level=1)
+        db.session.add(role)
+        db.session.commit()
+        role_id = role.id
+
+    login(client, "proxyadmin@test.com", "pass12345")
+
+    # Nginx tells the app the visitor used https via this header
+    response = client.post("/invite", data={
+        "name": "Proxy Hire",
+        "email": "proxyhire@test.com",
+        "org_role_id": role_id
+    }, headers={"X-Forwarded-Proto": "https"})
+
+    assert b"https://localhost/register?invite=" in response.data
+
+
+def test_app_starts_with_random_key_when_secret_key_missing(monkeypatch):
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    app_one = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"})
+    app_two = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"})
+
+    assert app_one.config["SECRET_KEY"] != "dev-secret-key-change-later"
+    assert len(app_one.config["SECRET_KEY"]) >= 32
+    assert app_one.config["SECRET_KEY"] != app_two.config["SECRET_KEY"]
+
+
+def test_app_uses_secret_key_from_environment(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "a-test-key-from-the-environment")
+    app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"})
+    assert app.config["SECRET_KEY"] == "a-test-key-from-the-environment"
+
+    
