@@ -6,6 +6,8 @@ from flask import Flask, render_template, request, redirect
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
 from flask_wtf.csrf import CSRFProtect, CSRFError
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from flask_login import LoginManager, login_user, logout_user, UserMixin, login_required, current_user
 from datetime import datetime, timedelta
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -13,6 +15,8 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 db = SQLAlchemy()
 csrf = CSRFProtect()
+# Counts requests per visitor IP address (the real one, thanks to ProxyFix)
+limiter = Limiter(key_func=get_remote_address, storage_uri="memory://")
 
 ROLES = ["Employee", "Manager", "Senior Manager", "Head of Practice", "Admin"]
 PUBLIC_ROLES = ["Employee", "Manager", "Senior Manager", "Head of Practice"]
@@ -37,7 +41,7 @@ def get_user_in_my_org(user_id):
 
 
 def error_response(message, status_code=400):
-    titles = {400: "Invalid request", 403: "Access denied", 404: "Not found"}
+    titles = {400: "Invalid request", 403: "Access denied", 404: "Not found", 429: "Too many attempts"}
     title = titles.get(status_code, "Something went wrong")
     return render_template("error.html", title=title, message=message), status_code
 
@@ -209,6 +213,12 @@ def create_app(test_config=None):
     # Every POST form must include the hidden csrf_token field
     csrf.init_app(app)
 
+    limiter.init_app(app)
+
+    @app.errorhandler(429)
+    def handle_too_many_requests(e):
+        return error_response("Too many attempts. Please wait a few minutes and try again.", 429)
+
     @app.errorhandler(CSRFError)
     def handle_csrf_error(e):
         return error_response("This form has expired. Please go back, refresh the page and try again.", 400)
@@ -308,6 +318,7 @@ def create_app(test_config=None):
         )
 
     @app.route("/register", methods=["GET", "POST"])
+    @limiter.limit("10 per hour", methods=["POST"])
     def register():
         token = request.args.get("invite") or request.form.get("invite")
         invite = Invite.query.filter_by(token=token).first() if token else None
@@ -344,6 +355,7 @@ def create_app(test_config=None):
         return render_template("register.html", invite=invite, invite_token=token)
 
     @app.route("/login", methods=["GET", "POST"])
+    @limiter.limit("10 per minute; 50 per hour", methods=["POST"])
     def login():
         if request.method == "POST":
             user = User.query.filter_by(email=request.form["email"]).first()
@@ -774,6 +786,7 @@ def create_app(test_config=None):
             org_practices=org_practices
         )
     @app.route("/forgot-password", methods=["GET", "POST"])
+    @limiter.limit("5 per hour", methods=["POST"])
     def forgot_password():
         if request.method == "POST":
             user = User.query.filter_by(email=request.form["email"]).first()
@@ -797,6 +810,7 @@ def create_app(test_config=None):
         return render_template("forgot_password.html", submitted=False)
 
     @app.route("/reset-password", methods=["GET", "POST"])
+    @limiter.limit("10 per hour", methods=["POST"])
     def reset_password():
         token = request.args.get("token") or request.form.get("token")
         reset = PasswordReset.query.filter_by(token=token).first() if token else None

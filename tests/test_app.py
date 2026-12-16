@@ -10,7 +10,8 @@ def client(monkeypatch):
     app = create_app({
         "TESTING": True,
         "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
-        "WTF_CSRF_ENABLED": False
+        "WTF_CSRF_ENABLED": False,
+        "RATELIMIT_ENABLED": False
     })
 
     with app.test_client() as client:
@@ -1684,5 +1685,53 @@ def test_deactivated_user_cannot_be_chosen_as_manager(client):
         "manager_id": old_manager_id
     })
     assert response.status_code == 400
+
+
+@pytest.fixture
+def limited_client(monkeypatch):
+    # Same as client, but with login rate limiting switched on like in production
+    monkeypatch.delenv("SMTP_EMAIL", raising=False)
+    monkeypatch.delenv("SMTP_APP_PASSWORD", raising=False)
+    from app import limiter
+
+    app = create_app({
+        "TESTING": True,
+        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+        "WTF_CSRF_ENABLED": False,
+        "RATELIMIT_ENABLED": True
+    })
+
+    with app.test_client() as limited_client:
+        with app.app_context():
+            db.create_all()
+            limiter.reset()
+        yield limited_client
+
+
+def test_login_blocked_after_too_many_attempts(limited_client):
+    for attempt in range(10):
+        response = login(limited_client, "nobody@test.com", "wrong-password")
+        assert response.status_code == 401
+
+    response = login(limited_client, "nobody@test.com", "wrong-password")
+    assert response.status_code == 429
+    assert b"Too many attempts" in response.data
+
+
+def test_login_page_can_still_be_viewed_when_limited(limited_client):
+    for attempt in range(11):
+        login(limited_client, "nobody@test.com", "wrong-password")
+
+    response = limited_client.get("/login")
+    assert response.status_code == 200
+
+
+def test_forgot_password_limited_to_five_per_hour(limited_client):
+    for attempt in range(5):
+        response = limited_client.post("/forgot-password", data={"email": "someone@test.com"})
+        assert response.status_code == 200
+
+    response = limited_client.post("/forgot-password", data={"email": "someone@test.com"})
+    assert response.status_code == 429
  
     
