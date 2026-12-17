@@ -40,6 +40,12 @@ def get_user_in_my_org(user_id):
     return user
 
 
+def normalize_email(email):
+    # Emails are stored and compared in lowercase, without spaces around them,
+    # so "Priya@Acme.com" and "priya@acme.com " are treated as the same address.
+    return (email or "").strip().lower()
+
+
 def error_response(message, status_code=400):
     titles = {400: "Invalid request", 403: "Access denied", 404: "Not found", 429: "Too many attempts"}
     title = titles.get(status_code, "Something went wrong")
@@ -378,7 +384,7 @@ def create_app(test_config=None):
                 error = "Passwords do not match."
             elif len(request.form["password"]) < 8:
                 error = "Password must be at least 8 characters."
-            elif User.query.filter_by(email=invite.email).first():
+            elif User.query.filter_by(email=normalize_email(invite.email)).first():
                 error = "An account with this email already exists. Try logging in instead."
             if error:
                 return render_template("register.html", invite=invite, invite_token=token, error=error), 400
@@ -386,7 +392,7 @@ def create_app(test_config=None):
             hashed_password = generate_password_hash(request.form["password"])
             new_user = User(
                 name=invite.name,
-                email=invite.email,
+                email=normalize_email(invite.email),
                 password_hash=hashed_password,
                 role="Employee",
                 org_role_id=invite.org_role_id,
@@ -409,7 +415,7 @@ def create_app(test_config=None):
         if request.method == "GET" and current_user.is_authenticated:
             return redirect("/")
         if request.method == "POST":
-            user = User.query.filter_by(email=request.form["email"]).first()
+            user = User.query.filter_by(email=normalize_email(request.form["email"])).first()
             if user and check_password_hash(user.password_hash, request.form["password"]):
                 if not can_log_in(user):
                     return render_template(
@@ -595,7 +601,7 @@ def create_app(test_config=None):
         if user_to_update is None:
             return error_response("User not found", 404)
 
-        new_email = request.form["email"]
+        new_email = normalize_email(request.form["email"])
         existing = User.query.filter(User.email == new_email, User.id != user_to_update.id).first()
         if existing:
             return error_response("An account with this email already exists", 400)
@@ -653,13 +659,13 @@ def create_app(test_config=None):
                 return error_response("Passwords do not match", 400)
             if len(request.form["password"]) < 8:
                 return error_response("Password must be at least 8 characters", 400)
-            if User.query.filter_by(email=request.form["email"]).first():
+            if User.query.filter_by(email=normalize_email(request.form["email"])).first():
                 return error_response("An account with this email already exists", 400)
 
             hashed_password = generate_password_hash(request.form["password"])
             new_admin = User(
                 name=request.form["name"],
-                email=request.form["email"],
+                email=normalize_email(request.form["email"]),
                 password_hash=hashed_password,
                 role="Admin",
                 organization_id=int(request.form["organization_id"])
@@ -797,7 +803,7 @@ def create_app(test_config=None):
                 if selected_manager.org_role is None or selected_manager.org_role.level <= org_role.level:
                     return error_response("Invalid selection: manager must be at a higher level than the invited role", 400)
 
-            if User.query.filter_by(email=request.form["email"]).first():
+            if User.query.filter_by(email=normalize_email(request.form["email"])).first():
                 return error_response("An account with this email already exists", 400)
 
             import secrets as secrets_module
@@ -807,7 +813,7 @@ def create_app(test_config=None):
                 organization_id=current_user.organization_id,
                 expires_at=datetime.utcnow() + timedelta(days=7),
                 name=request.form["name"],
-                email=request.form["email"],
+                email=normalize_email(request.form["email"]),
                 org_role_id=org_role.id,
                 org_practice_id=org_practice_id,
                 manager_id=manager_id
@@ -816,7 +822,7 @@ def create_app(test_config=None):
             db.session.commit()
             invite_link = f"{request.host_url}register?invite={token}"
             email_sent = send_email(
-                to_email=request.form["email"],
+                to_email=normalize_email(request.form["email"]),
                 subject=f"You're invited to Timeoff",
                 body=f"Hi {request.form['name']},\n\nYou've been invited to join Timeoff. Click the link below to complete your registration and set your password:\n\n{invite_link}\n\nThis link expires in 7 days."
             )
@@ -845,7 +851,7 @@ def create_app(test_config=None):
     @limiter.limit("5 per hour", methods=["POST"])
     def forgot_password():
         if request.method == "POST":
-            user = User.query.filter_by(email=request.form["email"]).first()
+            user = User.query.filter_by(email=normalize_email(request.form["email"])).first()
             if user and can_log_in(user):
                 import secrets as secrets_module
                 token = secrets_module.token_urlsafe(32)
@@ -902,7 +908,7 @@ def create_app(test_config=None):
         import getpass
         print("=== Create the first Admin account ===")
         name = input("Full name: ")
-        email = input("Email: ")
+        email = normalize_email(input("Email: "))
         password = getpass.getpass("Password: ")
 
         existing = User.query.filter_by(email=email).first()
@@ -923,7 +929,7 @@ def create_app(test_config=None):
 
     @app.cli.command("promote-super-admin")
     def promote_super_admin():
-        email = input("Email of the account to promote to Super Admin: ")
+        email = normalize_email(input("Email of the account to promote to Super Admin: "))
         user = User.query.filter_by(email=email).first()
         if user is None:
             print(f"No user found with email {email}.")

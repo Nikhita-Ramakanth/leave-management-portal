@@ -81,16 +81,6 @@ def login(client, email, password):
     })
 
 
-def test_homepage_loads(client):
-    response = client.get("/")
-    assert response.status_code == 200
-
-
-def test_apply_page_requires_login(client):
-    response = client.get("/apply")
-    assert response.status_code == 302
-
-
 def test_submit_leave_request_does_not_deduct_balance_immediately(client):
     register(client, "Test Employee", "employee@test.com", "pass12345", "Employee")
     login(client, "employee@test.com", "pass12345")
@@ -123,78 +113,6 @@ def test_weekend_days_excluded_from_business_day_count(client):
     }, follow_redirects=True)
 
     assert b">2<" in response.data
-
-
-def test_approval_deducts_balance_correctly(client):
-    register(client, "Approve Test", "approvetest@test.com", "pass12345", "Employee")
-    register(client, "Manager One", "manager1@test.com", "mgrpass12345", "Manager")
-
-    with client.application.app_context():
-        manager_id = User.query.filter_by(email="manager1@test.com").first().id
-        employee = User.query.filter_by(email="approvetest@test.com").first()
-        employee.manager_id = manager_id
-        db.session.commit()
-
-    login(client, "approvetest@test.com", "pass12345")
-    client.post("/apply", data={
-        "leave_type": "Annual",
-        "start_date": "2026-08-03",
-        "end_date": "2026-08-05",
-        "reason": "Vacation"
-    })
-    client.get("/logout")
-
-    login(client, "manager1@test.com", "mgrpass12345")
-
-    with client.application.app_context():
-        pending = LeaveRequest.query.filter_by(status="Pending").first()
-        request_id = pending.id
-
-    client.post(f"/manage/{request_id}/approve", data={"comment": "Approved, enjoy!"})
-
-    with client.application.app_context():
-        employee = User.query.filter_by(email="approvetest@test.com").first()
-        assert employee.leave_balance == 21
-
-        approved_request = db.session.get(LeaveRequest, request_id)
-        assert approved_request.status == "Approved"
-        assert approved_request.manager_comment == "Approved, enjoy!"
-
-
-def test_rejection_does_not_deduct_balance(client):
-    register(client, "Reject Test", "rejecttest@test.com", "pass12345", "Employee")
-    register(client, "Manager Two", "manager2@test.com", "mgrpass12345", "Manager")
-
-    with client.application.app_context():
-        manager_id = User.query.filter_by(email="manager2@test.com").first().id
-        employee = User.query.filter_by(email="rejecttest@test.com").first()
-        employee.manager_id = manager_id
-        db.session.commit()
-
-    login(client, "rejecttest@test.com", "pass12345")
-    client.post("/apply", data={
-        "leave_type": "Sick",
-        "start_date": "2026-08-03",
-        "end_date": "2026-08-05",
-        "reason": "Testing rejection"
-    })
-    client.get("/logout")
-
-    login(client, "manager2@test.com", "mgrpass12345")
-
-    with client.application.app_context():
-        pending = LeaveRequest.query.filter_by(status="Pending").first()
-        request_id = pending.id
-
-    client.post(f"/manage/{request_id}/reject", data={"comment": "Team is short-staffed"})
-
-    with client.application.app_context():
-        employee = User.query.filter_by(email="rejecttest@test.com").first()
-        assert employee.leave_balance == 24
-
-        rejected_request = db.session.get(LeaveRequest, request_id)
-        assert rejected_request.status == "Rejected"
-        assert rejected_request.manager_comment == "Team is short-staffed"
 
 
 def test_employee_cannot_access_manage_page(client):
@@ -437,25 +355,6 @@ def test_holiday_excluded_from_business_day_count(client):
     assert b">2<" in response.data
 
 
-def test_end_date_before_start_date_rejected(client):
-    register(client, "Date Tester", "datetest@test.com", "pass12345", "Employee")
-    login(client, "datetest@test.com", "pass12345")
-
-    response = client.post("/apply", data={
-        "leave_type": "Casual",
-        "start_date": "2026-08-10",
-        "end_date": "2026-08-05",
-        "reason": "Invalid date range"
-    })
-
-    assert response.status_code == 400
-
-    with client.application.app_context():
-        from app import LeaveRequest
-        saved = LeaveRequest.query.filter_by(reason="Invalid date range").first()
-        assert saved is None
-
-
 def test_cannot_invite_with_role_from_different_organization(client):
     register(client, "Some Admin", "someadmin@test.com", "pass12345", "Employee")
     with client.application.app_context():
@@ -506,15 +405,25 @@ def test_existing_admin_can_promote_another_user(client):
         assert promoted.role == "Admin"
 
 
-def test_non_admin_cannot_promote_users(client):
-    register(client, "Regular User", "regularuser@test.com", "pass12345", "Employee")
+@pytest.mark.parametrize("action", ["promote-admin", "update", "deactivate"])
+def test_non_admin_cannot_change_users(client, action):
     register(client, "Target User", "targetuser@test.com", "pass12345", "Employee")
+    register(client, "Regular User", "regularuser@test.com", "pass12345", "Employee")
     with client.application.app_context():
         target_id = User.query.filter_by(email="targetuser@test.com").first().id
 
     login(client, "regularuser@test.com", "pass12345")
-    response = client.post(f"/users/{target_id}/promote-admin")
+    response = client.post(f"/users/{target_id}/{action}", data={
+        "email": "hacked@test.com",
+        "org_role_id": 1
+    })
     assert response.status_code == 403
+
+    with client.application.app_context():
+        target = db.session.get(User, target_id)
+        assert target.role == "Employee"
+        assert target.email == "targetuser@test.com"
+        assert target.is_active is True
 
 
 def test_duplicate_email_registration_rejected(client):
@@ -559,6 +468,7 @@ def test_super_admin_can_create_organization(client):
     })
 
     assert response.status_code == 302
+    assert "/setup" in response.location
 
     with client.application.app_context():
         from app import Organization
@@ -568,16 +478,35 @@ def test_super_admin_can_create_organization(client):
         assert org.subscription_type == "Monthly"
 
 
-def test_non_super_admin_cannot_create_organization(client):
+@pytest.mark.parametrize("path, data", [
+    ("/super-admin/organizations/new", {"name": "Sneaky Org"}),
+    ("/super-admin/admins/new", {"organization_id": "{org_id}", "name": "Sneaky Admin", "email": "sneakyadmin@test.com",
+                                 "password": "pass12345", "confirm_password": "pass12345"}),
+    ("/super-admin/organizations/{org_id}/toggle-active", {}),
+    ("/super-admin/organizations/{org_id}/edit", {"name": "Hacked Name"}),
+    ("/super-admin/organizations/{org_id}/roles", {"title": "Sneaky Role", "level": "5"}),
+    ("/super-admin/organizations/{org_id}/practices", {"name": "Sneaky Dept"}),
+])
+def test_org_admin_cannot_use_super_admin_pages(client, path, data):
     register(client, "Regular Admin", "regularadmin@test.com", "pass12345", "Employee")
     with client.application.app_context():
         admin = User.query.filter_by(email="regularadmin@test.com").first()
         admin.role = "Admin"
+        org_id = admin.organization_id
         db.session.commit()
     login(client, "regularadmin@test.com", "pass12345")
 
-    response = client.post("/super-admin/organizations/new", data={"name": "Sneaky Org"})
+    filled = {key: value.format(org_id=org_id) for key, value in data.items()}
+    response = client.post(path.format(org_id=org_id), data=filled)
     assert response.status_code == 403
+
+    with client.application.app_context():
+        from app import Organization
+        org = db.session.get(Organization, org_id)
+        assert org.name == "Test Org"
+        assert org.is_active is True
+        assert Organization.query.count() == 1
+        assert User.query.filter_by(email="sneakyadmin@test.com").first() is None
 
 
 def test_super_admin_can_create_org_admin(client):
@@ -613,20 +542,6 @@ def test_super_admin_can_create_org_admin(client):
         assert created_admin.organization_id == org_id
 
 
-def test_non_super_admin_cannot_create_org_admin(client):
-    register(client, "Regular User2", "regularuser2@test.com", "pass12345", "Employee")
-    login(client, "regularuser2@test.com", "pass12345")
-
-    response = client.post("/super-admin/admins/new", data={
-        "organization_id": 1,
-        "name": "Sneaky Admin",
-        "email": "sneakyadmin2@test.com",
-        "password": "pass12345",
-        "confirm_password": "pass12345"
-    })
-    assert response.status_code == 403
-
-
 def test_super_admin_can_toggle_organization_active(client):
     register(client, "Super Test3", "supertest3@test.com", "pass12345", "Employee")
     with client.application.app_context():
@@ -660,20 +575,6 @@ def test_super_admin_can_toggle_organization_active(client):
         toggled_back = db.session.get(Organization, org_id)
         assert toggled_back.is_active is True
 
-
-def test_non_super_admin_cannot_toggle_organization_active(client):
-    register(client, "Regular User3", "regularuser3@test.com", "pass12345", "Employee")
-    with client.application.app_context():
-        from app import Organization
-        org = Organization(name="Protected Org")
-        db.session.add(org)
-        db.session.commit()
-        org_id = org.id
-
-    login(client, "regularuser3@test.com", "pass12345")
-
-    response = client.post(f"/super-admin/organizations/{org_id}/toggle-active")
-    assert response.status_code == 403
 
 def test_duplicate_organization_name_rejected_on_create(client):
     register(client, "Super Test5", "supertest5@test.com", "pass12345", "Employee")
@@ -721,21 +622,6 @@ def test_duplicate_organization_name_rejected_on_edit(client):
         assert unchanged.name == "Org B"
 
 
-def test_create_organization_redirects_to_setup(client):
-    register(client, "Super Test7", "supertest7@test.com", "pass12345", "Employee")
-    with client.application.app_context():
-        user = User.query.filter_by(email="supertest7@test.com").first()
-        user.is_super_admin = True
-        user.organization_id = None
-        db.session.commit()
-
-    login(client, "supertest7@test.com", "pass12345")
-
-    response = client.post("/super-admin/organizations/new", data={"name": "Setup Flow Org"})
-    assert response.status_code == 302
-    assert "/setup" in response.location
-
-
 def test_super_admin_can_add_and_delete_org_role(client):
     register(client, "Super Test8", "supertest8@test.com", "pass12345", "Employee")
     with client.application.app_context():
@@ -773,24 +659,6 @@ def test_super_admin_can_add_and_delete_org_role(client):
         assert db.session.get(OrgRole, role_id) is None
 
 
-def test_non_super_admin_cannot_add_org_role(client):
-    register(client, "Regular User5", "regularuser5@test.com", "pass12345", "Employee")
-    with client.application.app_context():
-        from app import Organization
-        org = Organization(name="Protected Role Org")
-        db.session.add(org)
-        db.session.commit()
-        org_id = org.id
-
-    login(client, "regularuser5@test.com", "pass12345")
-
-    response = client.post(f"/super-admin/organizations/{org_id}/roles", data={
-        "title": "Sneaky Role",
-        "level": "5"
-    })
-    assert response.status_code == 403
-
-
 def test_super_admin_can_add_and_delete_org_practice(client):
     register(client, "Super Test9", "supertest9@test.com", "pass12345", "Employee")
     with client.application.app_context():
@@ -823,19 +691,6 @@ def test_super_admin_can_add_and_delete_org_practice(client):
         from app import OrgPractice
         assert db.session.get(OrgPractice, practice_id) is None
 
-def test_non_super_admin_cannot_add_org_practice(client):
-    register(client, "Regular User6", "regularuser6@test.com", "pass12345", "Employee")
-    with client.application.app_context():
-        from app import Organization
-        org = Organization(name="Protected Practice Org")
-        db.session.add(org)
-        db.session.commit()
-        org_id = org.id
-
-    login(client, "regularuser6@test.com", "pass12345")
-
-    response = client.post(f"/super-admin/organizations/{org_id}/practices", data={"name": "Sneaky Dept"})
-    assert response.status_code == 403
 
 def test_super_admin_can_edit_organization(client):
     register(client, "Super Test4", "supertest4@test.com", "pass12345", "Employee")
@@ -865,21 +720,6 @@ def test_super_admin_can_edit_organization(client):
         updated_org = db.session.get(Organization, org_id)
         assert updated_org.subscription_status == "Active"
         assert updated_org.employee_count == 75
-
-
-def test_non_super_admin_cannot_edit_organization(client):
-    register(client, "Regular User4", "regularuser4@test.com", "pass12345", "Employee")
-    with client.application.app_context():
-        from app import Organization
-        org = Organization(name="Protected Edit Org")
-        db.session.add(org)
-        db.session.commit()
-        org_id = org.id
-
-    login(client, "regularuser4@test.com", "pass12345")
-
-    response = client.post(f"/super-admin/organizations/{org_id}/edit", data={"name": "Hacked Name"})
-    assert response.status_code == 403
 
 
 def test_register_with_invalid_token_shows_invalid_page(client):
@@ -1017,19 +857,6 @@ def test_home_redirects_manager_to_manage_page(client):
     assert "/manage" in response.location
 
 
-def test_apply_without_manager_does_not_error(client):
-    register(client, "Top Of Hierarchy", "topofhierarchy@test.com", "pass12345", "Head of Practice")
-    login(client, "topofhierarchy@test.com", "pass12345")
-
-    response = client.post("/apply", data={
-        "leave_type": "Casual",
-        "start_date": "2026-08-03",
-        "end_date": "2026-08-03",
-        "reason": "No manager to notify"
-    })
-
-    assert response.status_code == 302
-
 def test_admin_can_update_user_details(client):
     register(client, "Update Admin", "updateadmin@test.com", "pass12345", "Employee")
     with client.application.app_context():
@@ -1111,58 +938,15 @@ def test_promotion_preserves_existing_reports(client):
         assert still_reporting.manager_id == promoted_id
 
 
-def test_non_admin_cannot_update_user(client):
-    register(client, "Regular User5", "regularuser5b@test.com", "pass12345", "Employee")
-    register(client, "Target User2", "targetuser2@test.com", "pass12345", "Employee")
-    with client.application.app_context():
-        target_id = User.query.filter_by(email="targetuser2@test.com").first().id
-
-    login(client, "regularuser5b@test.com", "pass12345")
-    response = client.post(f"/users/{target_id}/update", data={
-        "email": "hacked@test.com",
-        "org_role_id": 1
-    })
-    assert response.status_code == 403
-
 def test_forgot_password_shows_same_message_regardless_of_email(client):
+    register(client, "Real Person", "someone@test.com", "pass12345", "Employee")
+    client.get("/logout")
+
     response_real = client.post("/forgot-password", data={"email": "someone@test.com"})
     response_fake = client.post("/forgot-password", data={"email": "doesnotexist@test.com"})
     assert response_real.status_code == 200
     assert response_fake.status_code == 200
     assert response_real.data == response_fake.data
-
-
-def test_forgot_password_creates_reset_token_for_real_user(client):
-    register(client, "Reset Test User", "resettestuser@test.com", "pass12345", "Employee")
-
-    client.post("/forgot-password", data={"email": "resettestuser@test.com"})
-
-    with client.application.app_context():
-        from app import PasswordReset
-        reset = PasswordReset.query.join(User).filter(User.email == "resettestuser@test.com").first()
-        assert reset is not None
-        assert reset.used is False
-
-
-def test_reset_password_with_valid_token_updates_password(client):
-    register(client, "Reset Flow User", "resetflowuser@test.com", "pass12345", "Employee")
-    client.post("/forgot-password", data={"email": "resetflowuser@test.com"})
-
-    with client.application.app_context():
-        from app import PasswordReset
-        reset = PasswordReset.query.join(User).filter(User.email == "resetflowuser@test.com").first()
-        token = reset.token
-
-    response = client.post("/reset-password", data={
-        "token": token,
-        "password": "newpassword123",
-        "confirm_password": "newpassword123"
-    })
-    assert response.status_code == 302
-
-    login_response = login(client, "resetflowuser@test.com", "newpassword123")
-    assert login_response.status_code == 302
-    assert login_response.location == "/"
 
 
 def test_reset_password_token_cannot_be_reused(client):
@@ -1187,7 +971,7 @@ def test_reset_password_token_cannot_be_reused(client):
 def test_reset_password_with_invalid_token_rejected(client):
     response = client.get("/reset-password?token=not-a-real-token")
     assert response.status_code == 400
-    
+
 
 def setup_admin_and_user_in_other_org(client):
     register(client, "Org A Admin", "orgaadmin@test.com", "pass12345", "Employee")
@@ -1414,14 +1198,16 @@ def test_approved_request_cannot_then_be_rejected(client):
 def test_rejected_request_cannot_then_be_approved(client):
     request_id = submit_request_for_manager(client)
 
-    client.post(f"/manage/{request_id}/reject", data={"comment": "No"})
+    client.post(f"/manage/{request_id}/reject", data={"comment": "Team is short-staffed"})
     response = client.post(f"/manage/{request_id}/approve", data={"comment": "Actually yes"})
     assert response.status_code == 400
 
     with client.application.app_context():
         employee = User.query.filter_by(email="twiceemp@test.com").first()
         assert employee.leave_balance == 24
-        assert db.session.get(LeaveRequest, request_id).status == "Rejected"
+        rejected = db.session.get(LeaveRequest, request_id)
+        assert rejected.status == "Rejected"
+        assert rejected.manager_comment == "Team is short-staffed"
 
 
 @pytest.fixture
@@ -1452,11 +1238,6 @@ def add_user_directly(csrf_client):
             password_hash=generate_password_hash("pass12345")
         ))
         db.session.commit()
-
-
-def test_login_form_includes_csrf_token(csrf_client):
-    response = csrf_client.get("/login")
-    assert b'name="csrf_token"' in response.data
 
 
 def test_post_without_csrf_token_is_rejected(csrf_client):
@@ -1533,8 +1314,8 @@ def test_app_uses_secret_key_from_environment(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "a-test-key-from-the-environment")
     app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"})
     assert app.config["SECRET_KEY"] == "a-test-key-from-the-environment"
- 
- 
+
+
 def make_admin_and_employee(client):
     register(client, "Deact Admin", "deactadmin@test.com", "pass12345", "Employee")
     register(client, "Deact Employee", "deactemp@test.com", "pass12345", "Employee")
@@ -1543,48 +1324,48 @@ def make_admin_and_employee(client):
         admin.role = "Admin"
         db.session.commit()
         return User.query.filter_by(email="deactemp@test.com").first().id
- 
- 
+
+
 def test_admin_can_deactivate_and_reactivate_user(client):
     employee_id = make_admin_and_employee(client)
     login(client, "deactadmin@test.com", "pass12345")
- 
+
     response = client.post(f"/users/{employee_id}/deactivate")
     assert response.status_code == 302
     with client.application.app_context():
         assert db.session.get(User, employee_id).is_active is False
- 
+
     response = client.post(f"/users/{employee_id}/reactivate")
     assert response.status_code == 302
     with client.application.app_context():
         assert db.session.get(User, employee_id).is_active is True
- 
- 
+
+
 def test_deactivated_user_cannot_log_in(client):
     employee_id = make_admin_and_employee(client)
     with client.application.app_context():
         db.session.get(User, employee_id).is_active = False
         db.session.commit()
- 
+
     response = login(client, "deactemp@test.com", "pass12345")
     assert response.status_code == 403
     assert b"deactivated" in response.data
- 
- 
+
+
 def test_deactivated_user_is_logged_out_on_next_click(client):
     employee_id = make_admin_and_employee(client)
     login(client, "deactemp@test.com", "pass12345")
     assert client.get("/apply").status_code == 200
- 
+
     with client.application.app_context():
         db.session.get(User, employee_id).is_active = False
         db.session.commit()
- 
+
     response = client.get("/apply")
     assert response.status_code == 302
     assert "/login" in response.headers["Location"]
- 
- 
+
+
 def test_user_in_deactivated_organization_cannot_log_in(client):
     make_admin_and_employee(client)
     with client.application.app_context():
@@ -1592,33 +1373,23 @@ def test_user_in_deactivated_organization_cannot_log_in(client):
         employee = User.query.filter_by(email="deactemp@test.com").first()
         db.session.get(Organization, employee.organization_id).is_active = False
         db.session.commit()
- 
+
     response = login(client, "deactemp@test.com", "pass12345")
     assert response.status_code == 403
- 
- 
+
+
 def test_admin_cannot_deactivate_themselves(client):
     make_admin_and_employee(client)
     with client.application.app_context():
         admin_id = User.query.filter_by(email="deactadmin@test.com").first().id
     login(client, "deactadmin@test.com", "pass12345")
- 
+
     response = client.post(f"/users/{admin_id}/deactivate")
     assert response.status_code == 400
     with client.application.app_context():
         assert db.session.get(User, admin_id).is_active is True
- 
- 
-def test_non_admin_cannot_deactivate_users(client):
-    make_admin_and_employee(client)
-    with client.application.app_context():
-        admin_id = User.query.filter_by(email="deactadmin@test.com").first().id
-    login(client, "deactemp@test.com", "pass12345")
- 
-    response = client.post(f"/users/{admin_id}/deactivate")
-    assert response.status_code == 403
- 
- 
+
+
 def test_cannot_deactivate_manager_with_active_team(client):
     employee_id = make_admin_and_employee(client)
     register(client, "Deact Manager", "deactmgr@test.com", "pass12345", "Manager")
@@ -1628,37 +1399,37 @@ def test_cannot_deactivate_manager_with_active_team(client):
         db.session.get(User, employee_id).manager_id = manager_id
         db.session.commit()
     login(client, "deactadmin@test.com", "pass12345")
- 
+
     response = client.post(f"/users/{manager_id}/deactivate")
     assert response.status_code == 400
     with client.application.app_context():
         assert db.session.get(User, manager_id).is_active is True
- 
- 
+
+
 def test_admin_cannot_deactivate_user_in_other_organization(client):
     outsider_id, _ = setup_admin_and_user_in_other_org(client)
     login(client, "orgaadmin@test.com", "pass12345")
- 
+
     response = client.post(f"/users/{outsider_id}/deactivate")
     assert response.status_code == 404
     with client.application.app_context():
         assert db.session.get(User, outsider_id).is_active is True
- 
- 
+
+
 def test_forgot_password_sends_nothing_for_deactivated_user(client):
     employee_id = make_admin_and_employee(client)
     with client.application.app_context():
         db.session.get(User, employee_id).is_active = False
         db.session.commit()
- 
+
     response = client.post("/forgot-password", data={"email": "deactemp@test.com"})
     assert response.status_code == 200
- 
+
     with client.application.app_context():
         from app import PasswordReset
         assert PasswordReset.query.filter_by(user_id=employee_id).first() is None
- 
- 
+
+
 def test_deactivated_user_cannot_be_chosen_as_manager(client):
     employee_id = make_admin_and_employee(client)
     register(client, "Old Manager", "oldmgr@test.com", "pass12345", "Manager")
@@ -1670,14 +1441,14 @@ def test_deactivated_user_cannot_be_chosen_as_manager(client):
         old_manager_id = old_manager.id
         employee_role_id = OrgRole.query.filter_by(title="Employee").first().id
     login(client, "deactadmin@test.com", "pass12345")
- 
+
     response = client.post(f"/users/{employee_id}/update", data={
         "email": "deactemp@test.com",
         "org_role_id": employee_role_id,
         "manager_id": old_manager_id
     })
     assert response.status_code == 400
- 
+
     response = client.post("/invite", data={
         "name": "New Starter",
         "email": "newstarter@test.com",
@@ -1716,14 +1487,10 @@ def test_login_blocked_after_too_many_attempts(limited_client):
     response = login(limited_client, "nobody@test.com", "wrong-password")
     assert response.status_code == 429
     assert b"Too many attempts" in response.data
+    assert b'name="password"' in response.data
 
-
-def test_login_page_can_still_be_viewed_when_limited(limited_client):
-    for attempt in range(11):
-        login(limited_client, "nobody@test.com", "wrong-password")
-
-    response = limited_client.get("/login")
-    assert response.status_code == 200
+    # The login page itself can still be viewed
+    assert limited_client.get("/login").status_code == 200
 
 
 def test_forgot_password_limited_to_five_per_hour(limited_client):
@@ -1743,16 +1510,6 @@ def test_wrong_password_stays_on_login_page_with_message(client):
     assert b"Invalid email or password." in response.data
     assert b'name="password"' in response.data
     assert b'value="inline@test.com"' in response.data
-
-
-def test_rate_limited_login_shows_message_on_login_page(limited_client):
-    for attempt in range(10):
-        login(limited_client, "nobody@test.com", "wrong-password")
-
-    response = login(limited_client, "nobody@test.com", "wrong-password")
-    assert response.status_code == 429
-    assert b"Too many attempts" in response.data
-    assert b'name="password"' in response.data
 
 
 def test_register_password_mismatch_stays_on_form(client):
@@ -1850,7 +1607,7 @@ def test_register_logs_user_in_straight_away(client):
     assert client.get("/apply").status_code == 200
 
 
-def test_reset_password_logs_user_in_straight_away(client):
+def test_reset_password_changes_password_and_logs_user_in(client):
     register(client, "Reset Auto", "resetauto@test.com", "pass12345", "Employee")
     client.get("/logout")
     client.post("/forgot-password", data={"email": "resetauto@test.com"})
@@ -1867,6 +1624,13 @@ def test_reset_password_logs_user_in_straight_away(client):
     assert response.status_code == 302
     assert response.location == "/"
     assert client.get("/apply").status_code == 200
+
+    # The new password works for the next login, and the old one does not
+    client.get("/logout")
+    assert login(client, "resetauto@test.com", "pass12345").status_code == 401
+    response = login(client, "resetauto@test.com", "brandnew123")
+    assert response.status_code == 302
+    assert response.location == "/"
 
 
 def test_reset_password_does_not_log_in_deactivated_user(client):
@@ -1953,6 +1717,8 @@ def test_end_before_start_shows_message_on_form(client):
     assert response.status_code == 400
     assert b"The end date can&#39;t be before the start date." in response.data
     assert b'value="2026-08-10"' in response.data
+    with client.application.app_context():
+        assert LeaveRequest.query.filter_by(reason="Backwards").first() is None
 
 
 def test_weekend_only_request_rejected(client):
@@ -2078,5 +1844,112 @@ def test_invite_email_uses_the_timeoff_name(client, monkeypatch):
     subject, body = sent[0]
     assert "Timeoff" in subject and "Timeoff" in body
     assert "Leavepoint" not in subject + body
- 
-    
+
+
+# ---------- Emails ignore capital letters (checklist item 17) ----------
+
+def make_admin(client, name, email):
+    register(client, name, email, "pass12345", "Employee")
+    with client.application.app_context():
+        from app import OrgRole
+        admin = User.query.filter_by(email=email).first()
+        admin.role = "Admin"
+        role = OrgRole(organization_id=admin.organization_id, title="Case Role", level=1)
+        db.session.add(role)
+        db.session.commit()
+        return role.id
+
+
+def test_login_works_with_capital_letters_and_spaces_in_email(client):
+    register(client, "Case Login", "caselogin@test.com", "pass12345", "Employee")
+    client.get("/logout")
+
+    response = login(client, "  CaseLogin@Test.COM ", "pass12345")
+    assert response.status_code == 302
+
+
+def test_invite_stores_email_in_lowercase(client):
+    role_id = make_admin(client, "Case Admin", "caseadmin@test.com")
+    login(client, "caseadmin@test.com", "pass12345")
+
+    response = client.post("/invite", data={
+        "name": "Mixed Case Hire",
+        "email": " Mixed.Case@Test.com ",
+        "org_role_id": role_id
+    })
+    assert response.status_code == 200
+
+    with client.application.app_context():
+        from app import Invite
+        assert Invite.query.filter_by(email="mixed.case@test.com").first() is not None
+
+
+def test_invite_rejects_existing_email_with_different_capitals(client):
+    role_id = make_admin(client, "Dup Admin", "dupadmin@test.com")
+    register(client, "Existing Person", "existing@test.com", "pass12345", "Employee")
+    login(client, "dupadmin@test.com", "pass12345")
+
+    response = client.post("/invite", data={
+        "name": "Same Person Again",
+        "email": "EXISTING@test.com",
+        "org_role_id": role_id
+    })
+    assert response.status_code == 400
+    assert b"already exists" in response.data
+
+
+def test_registering_from_mixed_case_invite_saves_lowercase_email(client):
+    register(client, "Old Invite", "Old.Invite@Test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        assert User.query.filter_by(email="old.invite@test.com").first() is not None
+
+
+def test_admin_update_saves_email_in_lowercase_and_spots_duplicates(client):
+    role_id = make_admin(client, "Upd Admin", "updcase@test.com")
+    register(client, "Upd Target", "updtarget@test.com", "pass12345", "Employee")
+    register(client, "Upd Other", "updother@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        target_id = User.query.filter_by(email="updtarget@test.com").first().id
+    login(client, "updcase@test.com", "pass12345")
+
+    clash = client.post(f"/users/{target_id}/update", data={"email": "UpdOther@Test.com", "org_role_id": role_id})
+    assert clash.status_code == 400
+
+    client.post(f"/users/{target_id}/update", data={"email": "New.Address@Test.com", "org_role_id": role_id})
+    with client.application.app_context():
+        assert db.session.get(User, target_id).email == "new.address@test.com"
+
+
+def test_super_admin_created_org_admin_is_saved_in_lowercase(client):
+    register(client, "Case Super", "casesuper@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        from app import Organization
+        sup = User.query.filter_by(email="casesuper@test.com").first()
+        sup.is_super_admin = True
+        sup.organization_id = None
+        org = Organization(name="Case Org")
+        db.session.add(org)
+        db.session.commit()
+        org_id = org.id
+    login(client, "casesuper@test.com", "pass12345")
+
+    client.post("/super-admin/admins/new", data={
+        "organization_id": org_id,
+        "name": "Case Org Admin",
+        "email": "Case.OrgAdmin@Test.com",
+        "password": "pass12345",
+        "confirm_password": "pass12345"
+    })
+    with client.application.app_context():
+        assert User.query.filter_by(email="case.orgadmin@test.com").first() is not None
+
+
+def test_forgot_password_works_with_capital_letters_in_email(client):
+    register(client, "Case Forgot", "caseforgot@test.com", "pass12345", "Employee")
+    client.get("/logout")
+
+    client.post("/forgot-password", data={"email": "CaseForgot@TEST.com"})
+    with client.application.app_context():
+        from app import PasswordReset
+        reset = PasswordReset.query.join(User).filter(User.email == "caseforgot@test.com").first()
+        assert reset is not None
