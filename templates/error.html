@@ -5,7 +5,8 @@
 <div class="card" style="max-width: 420px; margin: 40px auto; text-align: center;">
     <h1>{{ title }}</h1>
     <p class="subtitle">{{ message }}</p>
-    <a class="btn-ghost" href="/">Back to home</a>
+    <a class="btn" href="/" onclick="if (history.length > 1) { history.back(); return false; }">Go back</a>
+    <a class="btn btn-ghost" href="/" style="margin-left: 8px;">Home</a>
 </div>
 
 {% endblock %}

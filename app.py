@@ -217,7 +217,13 @@ def create_app(test_config=None):
 
     @app.errorhandler(429)
     def handle_too_many_requests(e):
-        return error_response("Too many attempts. Please wait a few minutes and try again.", 429)
+        message = "Too many attempts. Please wait a few minutes and try again."
+        # Show the message on the same form, so people don't lose their place
+        if request.path == "/login":
+            return render_template("login.html", error=message, email=request.form.get("email", "")), 429
+        if request.path == "/forgot-password":
+            return render_template("forgot_password.html", submitted=False, error=message), 429
+        return error_response(message, 429)
 
     @app.errorhandler(CSRFError)
     def handle_csrf_error(e):
@@ -327,14 +333,15 @@ def create_app(test_config=None):
             return render_template("invite_invalid.html"), 400
 
         if request.method == "POST":
+            error = None
             if request.form["password"] != request.form["confirm_password"]:
-                return error_response("Passwords do not match", 400)
-
-            if len(request.form["password"]) < 8:
-                return error_response("Password must be at least 8 characters", 400)
-
-            if User.query.filter_by(email=invite.email).first():
-                return error_response("An account with this email already exists", 400)
+                error = "Passwords do not match."
+            elif len(request.form["password"]) < 8:
+                error = "Password must be at least 8 characters."
+            elif User.query.filter_by(email=invite.email).first():
+                error = "An account with this email already exists. Try logging in instead."
+            if error:
+                return render_template("register.html", invite=invite, invite_token=token, error=error), 400
 
             hashed_password = generate_password_hash(request.form["password"])
             new_user = User(
@@ -361,12 +368,17 @@ def create_app(test_config=None):
             user = User.query.filter_by(email=request.form["email"]).first()
             if user and check_password_hash(user.password_hash, request.form["password"]):
                 if not can_log_in(user):
-                    return error_response("This account has been deactivated. Please contact your administrator.", 403)
+                    return render_template(
+                        "login.html",
+                        error="This account has been deactivated. Please contact your administrator.",
+                        email=request.form["email"]
+                    ), 403
                 login_user(user)
                 if user.is_super_admin:
                     return redirect("/super-admin")
                 return redirect("/")
-            return error_response("Invalid email or password", 401)
+            # Stay on the login page, keep the email filled in, and show the message above the form
+            return render_template("login.html", error="Invalid email or password.", email=request.form["email"]), 401
         return render_template("login.html")
 
     @app.route("/logout")
@@ -819,10 +831,13 @@ def create_app(test_config=None):
             return render_template("invite_invalid.html"), 400
 
         if request.method == "POST":
+            error = None
             if request.form["password"] != request.form["confirm_password"]:
-                return error_response("Passwords do not match", 400)
-            if len(request.form["password"]) < 8:
-                return error_response("Password must be at least 8 characters", 400)
+                error = "Passwords do not match."
+            elif len(request.form["password"]) < 8:
+                error = "Password must be at least 8 characters."
+            if error:
+                return render_template("reset_password.html", token=token, error=error), 400
 
             reset.user.password_hash = generate_password_hash(request.form["password"])
             reset.used = True

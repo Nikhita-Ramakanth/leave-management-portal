@@ -1733,5 +1733,72 @@ def test_forgot_password_limited_to_five_per_hour(limited_client):
 
     response = limited_client.post("/forgot-password", data={"email": "someone@test.com"})
     assert response.status_code == 429
+
+
+def test_wrong_password_stays_on_login_page_with_message(client):
+    register(client, "Inline User", "inline@test.com", "pass12345", "Employee")
+
+    response = login(client, "inline@test.com", "wrong-password")
+    assert response.status_code == 401
+    assert b"Invalid email or password." in response.data
+    assert b'name="password"' in response.data
+    assert b'value="inline@test.com"' in response.data
+
+
+def test_rate_limited_login_shows_message_on_login_page(limited_client):
+    for attempt in range(10):
+        login(limited_client, "nobody@test.com", "wrong-password")
+
+    response = login(limited_client, "nobody@test.com", "wrong-password")
+    assert response.status_code == 429
+    assert b"Too many attempts" in response.data
+    assert b'name="password"' in response.data
+
+
+def test_register_password_mismatch_stays_on_form(client):
+    with client.application.app_context():
+        from app import Organization, OrgRole, Invite
+        from datetime import datetime, timedelta
+        org = Organization(name="Inline Org")
+        db.session.add(org)
+        db.session.commit()
+        role = OrgRole(organization_id=org.id, title="Employee", level=1)
+        db.session.add(role)
+        db.session.commit()
+        db.session.add(Invite(
+            token="inline-token",
+            organization_id=org.id,
+            expires_at=datetime.utcnow() + timedelta(days=7),
+            name="Inline Invitee",
+            email="invitee@test.com",
+            org_role_id=role.id
+        ))
+        db.session.commit()
+
+    response = client.post("/register", data={
+        "invite": "inline-token",
+        "password": "pass12345",
+        "confirm_password": "different123"
+    })
+    assert response.status_code == 400
+    assert b"Passwords do not match." in response.data
+    assert b"Activate account" in response.data
+
+
+def test_reset_password_mismatch_stays_on_form(client):
+    register(client, "Reset Inline", "resetinline@test.com", "pass12345", "Employee")
+    client.post("/forgot-password", data={"email": "resetinline@test.com"})
+    with client.application.app_context():
+        from app import PasswordReset
+        token = PasswordReset.query.first().token
+
+    response = client.post("/reset-password", data={
+        "token": token,
+        "password": "newpass123",
+        "confirm_password": "different123"
+    })
+    assert response.status_code == 400
+    assert b"Passwords do not match." in response.data
+    assert b"Reset password" in response.data
  
     
