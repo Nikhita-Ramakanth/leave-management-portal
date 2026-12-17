@@ -1800,5 +1800,94 @@ def test_reset_password_mismatch_stays_on_form(client):
     assert response.status_code == 400
     assert b"Passwords do not match." in response.data
     assert b"Reset password" in response.data
+
+
+# ---- Batch 1: login on the first screen, fewer logins ----
+
+def test_logged_out_home_shows_login_form(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert b'name="email"' in response.data
+    assert b'name="password"' in response.data
+    assert b'action="/login"' in response.data
+
+
+def test_login_from_home_form_works(client):
+    register(client, "Home Login User", "homelogin@test.com", "pass12345", "Employee")
+    client.get("/logout")
+
+    response = login(client, "homelogin@test.com", "pass12345")
+    assert response.status_code == 302
+    assert response.location == "/"
+    home = client.get("/")
+    assert b"Welcome, Home Login User" in home.data
+
+
+def test_logout_goes_to_login_page(client):
+    register(client, "Logout User", "logoutuser@test.com", "pass12345", "Employee")
+
+    response = client.get("/logout")
+    assert response.status_code == 302
+    assert response.location == "/login"
+    assert client.get("/apply").status_code == 302
+
+
+def test_login_page_redirects_home_when_already_logged_in(client):
+    register(client, "Already In", "alreadyin@test.com", "pass12345", "Employee")
+    login(client, "alreadyin@test.com", "pass12345")
+
+    response = client.get("/login")
+    assert response.status_code == 302
+    assert response.location == "/"
+
+
+def test_register_logs_user_in_straight_away(client):
+    response = register(client, "New Joiner", "newjoiner@test.com", "pass12345", "Employee")
+    assert response.status_code == 302
+    assert response.location == "/"
+
+    # No second login needed: a login-only page opens right away
+    assert client.get("/apply").status_code == 200
+
+
+def test_reset_password_logs_user_in_straight_away(client):
+    register(client, "Reset Auto", "resetauto@test.com", "pass12345", "Employee")
+    client.get("/logout")
+    client.post("/forgot-password", data={"email": "resetauto@test.com"})
+
+    with client.application.app_context():
+        from app import PasswordReset
+        token = PasswordReset.query.join(User).filter(User.email == "resetauto@test.com").first().token
+
+    response = client.post("/reset-password", data={
+        "token": token,
+        "password": "brandnew123",
+        "confirm_password": "brandnew123"
+    })
+    assert response.status_code == 302
+    assert response.location == "/"
+    assert client.get("/apply").status_code == 200
+
+
+def test_reset_password_does_not_log_in_deactivated_user(client):
+    register(client, "Reset Deactivated", "resetdeact@test.com", "pass12345", "Employee")
+    client.get("/logout")
+    client.post("/forgot-password", data={"email": "resetdeact@test.com"})
+
+    with client.application.app_context():
+        from app import PasswordReset
+        reset = PasswordReset.query.join(User).filter(User.email == "resetdeact@test.com").first()
+        token = reset.token
+        reset.user.is_active = False
+        db.session.commit()
+
+    response = client.post("/reset-password", data={
+        "token": token,
+        "password": "brandnew123",
+        "confirm_password": "brandnew123"
+    })
+    assert response.status_code == 302
+    assert response.location == "/login"
+    assert client.get("/apply").status_code == 302
  
     

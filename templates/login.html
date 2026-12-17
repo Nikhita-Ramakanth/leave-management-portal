@@ -10,7 +10,7 @@
     <div class="form-error" role="alert">{{ error }}</div>
     {% endif %}
 
-    <form method="POST">
+    <form method="POST" action="/login">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="email">Email</label>
         <input type="email" id="email" name="email" placeholder="name@company.com" value="{{ email or '' }}" required {% if not email %}autofocus{% endif %}>

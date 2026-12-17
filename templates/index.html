@@ -2,7 +2,6 @@
 {% block title %}Home — Leavepoint{% endblock %}
 {% block content %}
 
-{% if current_user.is_authenticated %}
 <div class="card">
     <h1>Welcome, {{ current_user.name }}</h1>
     <p class="subtitle">{{ current_user.role }}{% if current_user.practice %} · {{ current_user.practice }}{% endif %}</p>
@@ -17,14 +16,5 @@
         {% endif %}
     </div>
 </div>
-{% else %}
-<div class="card" style="text-align: center; padding: 48px 32px;">
-    <h1>Leavepoint</h1>
-    <p class="subtitle">A simple way to request, approve, and track team leave.</p>
-    <div style="display: flex; gap: 12px; justify-content: center;">
-        <a class="btn" href="/login">Log in</a>
-    </div>
-</div>
-{% endif %}
 
 {% endblock %}

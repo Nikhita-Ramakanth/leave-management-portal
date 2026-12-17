@@ -247,6 +247,9 @@ def create_app(test_config=None):
             return redirect("/super-admin")
         if current_user.is_authenticated and current_user.team_members:
             return redirect("/manage")
+        if not current_user.is_authenticated:
+            # No separate launch page: logged-out visitors see the login form straight away
+            return render_template("login.html")
         return render_template("index.html")
 
     @app.route("/apply", methods=["GET", "POST"])
@@ -357,13 +360,17 @@ def create_app(test_config=None):
             db.session.add(new_user)
             invite.used = True
             db.session.commit()
-            return redirect("/login")
+            # They just chose their password, so log them in instead of asking for it again
+            login_user(new_user)
+            return redirect("/")
 
         return render_template("register.html", invite=invite, invite_token=token)
 
     @app.route("/login", methods=["GET", "POST"])
     @limiter.limit("10 per minute; 50 per hour", methods=["POST"])
     def login():
+        if request.method == "GET" and current_user.is_authenticated:
+            return redirect("/")
         if request.method == "POST":
             user = User.query.filter_by(email=request.form["email"]).first()
             if user and check_password_hash(user.password_hash, request.form["password"]):
@@ -384,7 +391,7 @@ def create_app(test_config=None):
     @app.route("/logout")
     def logout():
         logout_user()
-        return redirect("/")
+        return redirect("/login")
 
     @app.route("/manage")
     @login_required
@@ -842,6 +849,12 @@ def create_app(test_config=None):
             reset.user.password_hash = generate_password_hash(request.form["password"])
             reset.used = True
             db.session.commit()
+            # They just chose a new password, so log them in instead of asking for it again
+            if can_log_in(reset.user):
+                login_user(reset.user)
+                if reset.user.is_super_admin:
+                    return redirect("/super-admin")
+                return redirect("/")
             return redirect("/login")
 
         return render_template("reset_password.html", token=token)
