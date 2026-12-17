@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <title>{% block title %}Leavepoint{% endblock %}</title>
+    <title>{% block title %}Timeoff{% endblock %}</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
@@ -13,7 +13,7 @@
                 <div class="brand-mark">
                     <svg width="16" height="16" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="none" stroke="#4F46E5" stroke-width="2"/><path d="M10 5.5 L10 10 L13.5 12" stroke="#4F46E5" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
                 </div>
-                Leavepoint
+                Timeoff
             </a>
             {% if current_user.is_authenticated and current_user.is_super_admin %}
             <div class="nav-spacer"></div>

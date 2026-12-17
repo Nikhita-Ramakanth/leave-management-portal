@@ -2043,5 +2043,40 @@ def test_manager_apply_returns_to_apply_page(client):
     assert response.status_code == 302
     assert response.location == "/apply"
     assert b"2026-08-03" in client.get("/apply").data
+
+
+def test_pages_use_the_timeoff_name(client):
+    response = client.get("/login")
+    assert b"Timeoff" in response.data
+    assert b"Leavepoint" not in response.data
+
+    register(client, "Brand User", "branduser@test.com", "pass12345", "Employee")
+    login(client, "branduser@test.com", "pass12345")
+    response = client.get("/")
+    assert b"Timeoff" in response.data
+    assert b"Leavepoint" not in response.data
+
+
+def test_invite_email_uses_the_timeoff_name(client, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.send_email", lambda to_email, subject, body: sent.append((subject, body)) or True)
+
+    register(client, "Brand Admin", "brandadmin@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        from app import OrgRole
+        admin = User.query.filter_by(email="brandadmin@test.com").first()
+        admin.role = "Admin"
+        role = OrgRole(organization_id=admin.organization_id, title="Brand Role", level=1)
+        db.session.add(role)
+        db.session.commit()
+        role_id = role.id
+    login(client, "brandadmin@test.com", "pass12345")
+
+    client.post("/invite", data={"name": "New Person", "email": "newperson@test.com", "org_role_id": role_id})
+
+    assert len(sent) == 1
+    subject, body = sent[0]
+    assert "Timeoff" in subject and "Timeoff" in body
+    assert "Leavepoint" not in subject + body
  
     

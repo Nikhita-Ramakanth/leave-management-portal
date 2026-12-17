@@ -53,7 +53,7 @@ def send_email(to_email, subject, body):
         return False
     msg = MIMEText(body)
     msg["Subject"] = subject
-    msg["From"] = smtp_email
+    msg["From"] = f"Timeoff <{smtp_email}>"
     msg["To"] = to_email
     try:
         with smtplib.SMTP("smtp.gmail.com", 587) as server:
@@ -817,8 +817,8 @@ def create_app(test_config=None):
             invite_link = f"{request.host_url}register?invite={token}"
             email_sent = send_email(
                 to_email=request.form["email"],
-                subject=f"You're invited to Leavepoint",
-                body=f"Hi {request.form['name']},\n\nYou've been invited to join Leavepoint. Click the link below to complete your registration and set your password:\n\n{invite_link}\n\nThis link expires in 7 days."
+                subject=f"You're invited to Timeoff",
+                body=f"Hi {request.form['name']},\n\nYou've been invited to join Timeoff. Click the link below to complete your registration and set your password:\n\n{invite_link}\n\nThis link expires in 7 days."
             )
             return render_template("invite_created.html", invite_link=invite_link, email_sent=email_sent)
 
@@ -859,7 +859,7 @@ def create_app(test_config=None):
                 reset_link = f"{request.host_url}reset-password?token={token}"
                 send_email(
                     to_email=user.email,
-                    subject="Reset your Leavepoint password",
+                    subject="Reset your Timeoff password",
                     body=f"Hi {user.name},\n\nClick the link below to reset your password. This link expires in 1 hour.\n\n{reset_link}\n\nIf you didn't request this, you can safely ignore this email."
                 )
             return render_template("forgot_password.html", submitted=True)
