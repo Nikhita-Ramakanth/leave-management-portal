@@ -1,20 +1,147 @@
 {% extends "base.html" %}
-{% block title %}Home — Leavepoint{% endblock %}
+{% block title %}My leave — Leavepoint{% endblock %}
 {% block content %}
 
-<div class="card">
-    <h1>Welcome, {{ current_user.name }}</h1>
-    <p class="subtitle">{{ current_user.role }}{% if current_user.practice %} · {{ current_user.practice }}{% endif %}</p>
-    {% if current_user.manager %}
-    <p class="muted" style="margin-bottom: 20px;">Your leave requests are approved by <strong>{{ current_user.manager.name }}</strong> ({{ current_user.manager.role }})</p>
+{% with messages = get_flashed_messages() %}
+{% for message in messages %}
+<div class="form-success" role="status">{{ message }}</div>
+{% endfor %}
+{% endwith %}
+
+<div class="card" style="max-width: 640px; margin: 0 auto 20px;">
+    <h1>Hi {{ current_user.name }}</h1>
+    <p class="subtitle">
+        <strong>{{ current_user.leave_balance }} days</strong> left{% if current_user.manager %} · approved by {{ current_user.manager.name }}{% endif %}
+    </p>
+
+    {% if error %}
+    <div class="form-error" role="alert">{{ error }}</div>
     {% endif %}
-    <div style="display: flex; gap: 12px;">
-        <a class="btn" href="/apply">Apply for leave</a>
-        <a class="btn btn-ghost" href="/requests">View requests</a>
-        {% if current_user.team_members %}
-        <a class="btn btn-ghost" href="/manage">Manage requests</a>
-        {% endif %}
-    </div>
+
+    <form method="POST" action="/apply">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-row">
+            <div>
+                <label for="leave_type">Leave type</label>
+                <select id="leave_type" name="leave_type">
+                    {% for value, label in [("Sick", "Sick leave"), ("Casual", "Casual leave"), ("Annual", "Annual leave")] %}
+                    <option value="{{ value }}" {% if form.get("leave_type") == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div>
+                <label for="start_date">From</label>
+                <input type="date" id="start_date" name="start_date" value="{{ form.get('start_date', '') }}" required>
+            </div>
+            <div>
+                <label for="end_date">To</label>
+                <input type="date" id="end_date" name="end_date" value="{{ form.get('end_date', '') }}" required>
+            </div>
+        </div>
+
+        <p id="day_count" class="muted" style="margin-top: -8px;" aria-live="polite"></p>
+
+        <label for="reason">Reason <span class="muted">(optional)</span></label>
+        <input type="text" id="reason" name="reason" value="{{ form.get('reason', '') }}" placeholder="A brief note for your manager">
+
+        <button type="submit" style="width: 100%;">Submit request</button>
+    </form>
+
+    {% if upcoming_holidays %}
+    <p class="muted" style="margin: 16px 0 0;">
+        Upcoming holidays:
+        {% for h in upcoming_holidays %}{{ h.name }} ({{ h.date }}){% if not loop.last %} · {% endif %}{% endfor %}
+    </p>
+    {% endif %}
 </div>
+
+<div class="card" style="max-width: 640px; margin: 0 auto;">
+    <h2 style="font-size: 15px;">My requests</h2>
+    {% if my_requests %}
+    <table>
+        <tr>
+            <th>Type</th>
+            <th>Dates</th>
+            <th>Days</th>
+            <th>Status</th>
+            <th></th>
+        </tr>
+        {% for r in my_requests %}
+        <tr>
+            <td>{{ r.leave_type }}</td>
+            <td>{{ r.start_date }} → {{ r.end_date }}</td>
+            <td>{{ calc_days(r.start_date, r.end_date) }}</td>
+            <td>
+                {% if r.status == "Pending" %}
+                <span class="badge badge-pending">Pending</span>
+                {% elif r.status == "Approved" %}
+                <span class="badge badge-approved">Approved</span>
+                {% elif r.status == "Cancelled" %}
+                <span class="badge badge-cancelled">Cancelled</span>
+                {% else %}
+                <span class="badge badge-rejected">Rejected</span>
+                {% endif %}
+                {% if r.manager_comment %}<div class="muted">{{ r.manager_comment }}</div>{% endif %}
+            </td>
+            <td style="text-align: right;">
+                {% if r.status == "Pending" %}
+                <form method="POST" action="/requests/{{ r.id }}/cancel" style="margin: 0;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn-ghost btn-sm">Cancel</button>
+                </form>
+                {% endif %}
+            </td>
+        </tr>
+        {% endfor %}
+    </table>
+    {% else %}
+    <p class="muted">No requests yet. Pick your dates above to get started.</p>
+    {% endif %}
+</div>
+
+<script>
+    // Count business days as dates are picked, the same way the server does:
+    // Monday to Friday, minus company holidays.
+    const holidayDates = new Set({{ holiday_dates|tojson }});
+    const balance = {{ current_user.leave_balance }};
+    const startInput = document.getElementById("start_date");
+    const endInput = document.getElementById("end_date");
+    const dayCount = document.getElementById("day_count");
+
+    function updateDayCount() {
+        endInput.min = startInput.value;
+        if (startInput.value && !endInput.value) {
+            endInput.value = startInput.value;
+        }
+        if (!startInput.value || !endInput.value) {
+            dayCount.textContent = "";
+            return;
+        }
+        if (endInput.value < startInput.value) {
+            dayCount.textContent = "The end date is before the start date.";
+            dayCount.style.color = "var(--danger)";
+            return;
+        }
+        let days = 0;
+        const current = new Date(startInput.value + "T00:00:00Z");
+        const end = new Date(endInput.value + "T00:00:00Z");
+        while (current <= end) {
+            const weekday = current.getUTCDay();
+            const iso = current.toISOString().slice(0, 10);
+            if (weekday !== 0 && weekday !== 6 && !holidayDates.has(iso)) {
+                days += 1;
+            }
+            current.setUTCDate(current.getUTCDate() + 1);
+        }
+        const left = balance - days;
+        dayCount.textContent = days + " business day" + (days === 1 ? "" : "s") +
+            (left >= 0 ? " · " + left + " left after this" : " · that's more than your " + balance + " days left");
+        dayCount.style.color = left >= 0 && days > 0 ? "" : "var(--danger)";
+    }
+
+    startInput.addEventListener("change", updateDayCount);
+    endInput.addEventListener("change", updateDayCount);
+    updateDayCount();
+</script>
 
 {% endblock %}

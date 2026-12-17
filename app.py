@@ -2,7 +2,7 @@ import os
 import secrets
 import smtplib
 from email.mime.text import MIMEText
-from flask import Flask, render_template, request, redirect
+from flask import Flask, render_template, request, redirect, flash
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
 from flask_wtf.csrf import CSRFProtect, CSRFError
@@ -241,6 +241,29 @@ def create_app(test_config=None):
             return None
         return user
 
+    def home_url():
+        # Managers still land on Manage Requests, so their own leave lives at /apply
+        return "/apply" if current_user.team_members else "/"
+
+    def render_home(error=None, form=None, status_code=200):
+        """The employee home page: balance, the apply form and my requests, all on one screen."""
+        my_requests = LeaveRequest.query.filter_by(
+            user_id=current_user.id
+        ).order_by(LeaveRequest.id.desc()).all()
+        all_holidays = Holiday.query.filter_by(
+            organization_id=current_user.organization_id
+        ).order_by(Holiday.date).all()
+        today = datetime.utcnow().strftime("%Y-%m-%d")
+        return render_template(
+            "index.html",
+            my_requests=my_requests,
+            upcoming_holidays=[h for h in all_holidays if h.date >= today][:5],
+            holiday_dates=[h.date for h in all_holidays],
+            error=error,
+            form=form or {},
+            calc_days=org_calc_days
+        ), status_code
+
     @app.route("/")
     def home():
         if current_user.is_authenticated and current_user.is_super_admin:
@@ -250,63 +273,73 @@ def create_app(test_config=None):
         if not current_user.is_authenticated:
             # No separate launch page: logged-out visitors see the login form straight away
             return render_template("login.html")
-        return render_template("index.html")
+        return render_home()
 
     @app.route("/apply", methods=["GET", "POST"])
     @login_required
     def apply():
-        if request.method == "POST":
-            if request.form["end_date"] < request.form["start_date"]:
-                return error_response("End date cannot be before start date", 400)
-            days_requested = calculate_business_days(
-                request.form["start_date"], request.form["end_date"], current_user.organization_id
+        if request.method == "GET":
+            return render_home()
+
+        # Any problem is shown on the same page, with what they typed kept in the form
+        start_date = request.form.get("start_date", "")
+        end_date = request.form.get("end_date", "")
+        if not start_date or not end_date:
+            return render_home("Please pick a start and an end date.", request.form, 400)
+        if end_date < start_date:
+            return render_home("The end date can't be before the start date.", request.form, 400)
+        days_requested = calculate_business_days(start_date, end_date, current_user.organization_id)
+        if days_requested == 0:
+            return render_home("Those dates are all weekends or holidays, so no leave is needed.", request.form, 400)
+        if days_requested > current_user.leave_balance:
+            return render_home(
+                f"Not enough balance: this needs {days_requested} business days and you have {current_user.leave_balance} left.",
+                request.form, 400
             )
-            if days_requested > current_user.leave_balance:
-                return render_template(
-                    "apply_denied.html",
-                    days_requested=days_requested,
-                    balance=current_user.leave_balance
-                )
 
-            new_request = LeaveRequest(
-                user_id=current_user.id,
-                leave_type=request.form["leave_type"],
-                start_date=request.form["start_date"],
-                end_date=request.form["end_date"],
-                reason=request.form["reason"]
+        new_request = LeaveRequest(
+            user_id=current_user.id,
+            leave_type=request.form["leave_type"],
+            start_date=start_date,
+            end_date=end_date,
+            reason=request.form.get("reason", "")
+        )
+        db.session.add(new_request)
+        db.session.commit()
+
+        if current_user.manager:
+            send_email(
+                to_email=current_user.manager.email,
+                subject=f"New leave request from {current_user.name}",
+                body=f"{current_user.name} has submitted a {new_request.leave_type} leave request from {new_request.start_date} to {new_request.end_date}.\n\nReason: {new_request.reason}\n\nReview it at {request.host_url}manage"
             )
-            db.session.add(new_request)
-            db.session.commit()
+            flash(f"Request sent to {current_user.manager.name} for {days_requested} business day{'s' if days_requested != 1 else ''}.")
+        else:
+            flash(f"Request submitted for {days_requested} business day{'s' if days_requested != 1 else ''}.")
 
-            if current_user.manager:
-                send_email(
-                    to_email=current_user.manager.email,
-                    subject=f"New leave request from {current_user.name}",
-                    body=f"{current_user.name} has submitted a {new_request.leave_type} leave request from {new_request.start_date} to {new_request.end_date}.\n\nReason: {new_request.reason}\n\nReview it at {request.host_url}manage"
-                )
+        # Back to the same page: the new request shows at the top of My requests
+        return redirect(home_url())
 
-            return redirect(f"/apply/success/{new_request.id}")
-        holidays_list = Holiday.query.filter_by(
-            organization_id=current_user.organization_id
-        ).order_by(Holiday.date).all()
-        return render_template("apply.html", holidays=holidays_list)
-    @app.route("/apply/success/<int:request_id>")
+    @app.route("/requests/<int:request_id>/cancel", methods=["POST"])
     @login_required
-    def apply_success(request_id):
+    def cancel_request(request_id):
         leave_request = LeaveRequest.query.get_or_404(request_id)
         if leave_request.user_id != current_user.id:
-            return error_response("Access denied", 403)
-        days = calculate_business_days(
-            leave_request.start_date, leave_request.end_date, current_user.organization_id
-        )
-        return render_template(
-            "apply_success.html",
-            name=current_user.name,
-            leave_type=leave_request.leave_type,
-            start_date=leave_request.start_date,
-            end_date=leave_request.end_date,
-            days=days
-        )
+            return error_response("Access denied - you can only cancel your own requests", 403)
+        if leave_request.status != "Pending":
+            return error_response(f"This request has already been {leave_request.status.lower()}", 400)
+        leave_request.status = "Cancelled"
+        db.session.commit()
+
+        if current_user.manager:
+            send_email(
+                to_email=current_user.manager.email,
+                subject=f"{current_user.name} cancelled a leave request",
+                body=f"{current_user.name} cancelled their {leave_request.leave_type} leave request from {leave_request.start_date} to {leave_request.end_date}. No action is needed."
+            )
+        flash("Request cancelled.")
+        return redirect(home_url())
+
     def org_calc_days(start_date_str, end_date_str):
         # Used by templates: counts days using the logged-in user's organization holidays
         return calculate_business_days(start_date_str, end_date_str, current_user.organization_id)
@@ -314,11 +347,15 @@ def create_app(test_config=None):
     @app.route("/requests")
     @login_required
     def view_requests():
-        my_requests = LeaveRequest.query.filter_by(user_id=current_user.id).all()
+        my_requests = LeaveRequest.query.filter_by(
+            user_id=current_user.id
+        ).order_by(LeaveRequest.id.desc()).all()
         team_requests = []
         if current_user.team_members:
             team_ids = [member.id for member in current_user.team_members]
-            team_requests = LeaveRequest.query.filter(LeaveRequest.user_id.in_(team_ids)).all()
+            team_requests = LeaveRequest.query.filter(
+                LeaveRequest.user_id.in_(team_ids)
+            ).order_by(LeaveRequest.id.desc()).all()
         return render_template(
             "requests.html",
             my_requests=my_requests,

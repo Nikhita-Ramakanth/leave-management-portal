@@ -24,10 +24,10 @@
             </div>
             {% elif current_user.is_authenticated %}
             <div class="nav-links">
-                <a href="/apply">Apply for Leave</a>
-                <a href="/requests">All Requests</a>
+                <a href="/apply">My leave</a>
                 {% if current_user.team_members %}
                 <a href="/manage">Manage Requests</a>
+                <a href="/requests">All Requests</a>
                 {% endif %}
                 {% if current_user.role == "Admin" %}
                 <a href="/holidays">Holidays</a>

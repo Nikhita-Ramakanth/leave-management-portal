@@ -189,6 +189,24 @@ button:hover, .btn:hover { background: var(--accent-hover); }
   font-size: 14px;
 }
 
+/* Confirmation shown at the top of a page, e.g. after submitting a request */
+.form-success {
+  background: var(--success-bg);
+  color: var(--success);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  margin: 0 auto 16px;
+  max-width: 640px;
+  font-size: 14px;
+}
+
+/* Fields side by side, wrapping onto new lines on small screens */
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
 /* Tables */
 table {
   width: 100%;
@@ -225,6 +243,7 @@ td.mono { font-family: 'IBM Plex Mono', monospace; font-size: 13px; color: var(-
 .badge-pending { background: var(--warning-bg); color: var(--warning); }
 .badge-approved { background: var(--success-bg); color: var(--success); }
 .badge-rejected { background: var(--danger-bg); color: var(--danger); }
+.badge-cancelled { background: var(--border-soft); color: var(--muted); }
 
 /* Status badges — organization is_active */
 .badge-org-active { background: var(--success-bg); color: var(--success); }

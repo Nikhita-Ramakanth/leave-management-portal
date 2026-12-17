@@ -24,6 +24,8 @@
                 <span class="badge badge-pending">Pending</span>
                 {% elif r.status == "Approved" %}
                 <span class="badge badge-approved">Approved</span>
+                {% elif r.status == "Cancelled" %}
+                <span class="badge badge-cancelled">Cancelled</span>
                 {% else %}
                 <span class="badge badge-rejected">Rejected</span>
                 {% endif %}
@@ -62,6 +64,8 @@
                 <span class="badge badge-pending">Pending</span>
                 {% elif r.status == "Approved" %}
                 <span class="badge badge-approved">Approved</span>
+                {% elif r.status == "Cancelled" %}
+                <span class="badge badge-cancelled">Cancelled</span>
                 {% else %}
                 <span class="badge badge-rejected">Rejected</span>
                 {% endif %}

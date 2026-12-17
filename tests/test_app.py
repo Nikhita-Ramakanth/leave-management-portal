@@ -1820,7 +1820,7 @@ def test_login_from_home_form_works(client):
     assert response.status_code == 302
     assert response.location == "/"
     home = client.get("/")
-    assert b"Welcome, Home Login User" in home.data
+    assert b"Hi Home Login User" in home.data
 
 
 def test_logout_goes_to_login_page(client):
@@ -1889,5 +1889,159 @@ def test_reset_password_does_not_log_in_deactivated_user(client):
     assert response.status_code == 302
     assert response.location == "/login"
     assert client.get("/apply").status_code == 302
+
+
+# ---- Batch 2: employee home page ----
+
+def apply_for(client, start, end, reason, follow=False):
+    return client.post("/apply", data={
+        "leave_type": "Casual",
+        "start_date": start,
+        "end_date": end,
+        "reason": reason
+    }, follow_redirects=follow)
+
+
+def test_employee_home_shows_apply_form_and_my_requests(client):
+    register(client, "Home Page User", "homepage@test.com", "pass12345", "Employee")
+    apply_for(client, "2026-08-03", "2026-08-04", "Home page leave")
+
+    response = client.get("/")
+    assert response.status_code == 200
+    assert b'action="/apply"' in response.data
+    assert b"My requests" in response.data
+    assert b"2026-08-03" in response.data
+
+
+def test_apply_returns_home_with_banner_naming_manager(client):
+    register(client, "Banner Manager", "bannermgr@test.com", "pass12345", "Manager")
+    with client.application.app_context():
+        manager_id = User.query.filter_by(email="bannermgr@test.com").first().id
+    register(client, "Banner Employee", "banneremp@test.com", "pass12345", "Employee", manager_id=manager_id)
+
+    response = apply_for(client, "2026-08-03", "2026-08-05", "Banner leave")
+    assert response.status_code == 302
+    assert response.location == "/"
+
+    home = client.get("/")
+    assert b"Request sent to Banner Manager for 3 business days." in home.data
+    # The banner shows once only
+    assert b"Request sent to" not in client.get("/").data
+
+
+def test_not_enough_balance_stays_on_form_with_dates_kept(client):
+    register(client, "Low Balance", "lowbalance@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        user = User.query.filter_by(email="lowbalance@test.com").first()
+        user.leave_balance = 1
+        db.session.commit()
+
+    response = apply_for(client, "2026-08-03", "2026-08-05", "Too long")
+    assert response.status_code == 400
+    assert b"Not enough balance: this needs 3 business days and you have 1 left." in response.data
+    assert b'value="2026-08-03"' in response.data
+    assert b'value="2026-08-05"' in response.data
+    assert b'value="Too long"' in response.data
+    with client.application.app_context():
+        assert LeaveRequest.query.filter_by(reason="Too long").first() is None
+
+
+def test_end_before_start_shows_message_on_form(client):
+    register(client, "Date Order", "dateorder@test.com", "pass12345", "Employee")
+
+    response = apply_for(client, "2026-08-10", "2026-08-05", "Backwards")
+    assert response.status_code == 400
+    assert b"The end date can&#39;t be before the start date." in response.data
+    assert b'value="2026-08-10"' in response.data
+
+
+def test_weekend_only_request_rejected(client):
+    register(client, "Weekend Only", "weekendonly@test.com", "pass12345", "Employee")
+
+    # Sat Aug 8 -> Sun Aug 9 (2026)
+    response = apply_for(client, "2026-08-08", "2026-08-09", "Weekend only")
+    assert response.status_code == 400
+    assert b"all weekends or holidays" in response.data
+    with client.application.app_context():
+        assert LeaveRequest.query.filter_by(reason="Weekend only").first() is None
+
+
+def test_my_requests_listed_newest_first(client):
+    register(client, "Order User", "orderuser@test.com", "pass12345", "Employee")
+    apply_for(client, "2026-09-07", "2026-09-07", "Submitted first")
+    apply_for(client, "2026-08-03", "2026-08-03", "Submitted second")
+
+    page = client.get("/").data
+    assert page.index(b"2026-08-03") < page.index(b"2026-09-07")
+
+
+def test_employee_can_cancel_pending_request(client):
+    register(client, "Cancel User", "canceluser@test.com", "pass12345", "Employee")
+    apply_for(client, "2026-08-03", "2026-08-04", "To cancel")
+    with client.application.app_context():
+        request_id = LeaveRequest.query.filter_by(reason="To cancel").first().id
+
+    response = client.post(f"/requests/{request_id}/cancel")
+    assert response.status_code == 302
+    with client.application.app_context():
+        cancelled = db.session.get(LeaveRequest, request_id)
+        assert cancelled.status == "Cancelled"
+        assert cancelled.user.leave_balance == 24
+    assert b"Cancelled" in client.get("/").data
+
+
+def test_cancelled_request_cannot_be_approved(client):
+    request_id = submit_request_for_manager(client)
+    client.get("/logout")
+    login(client, "twiceemp@test.com", "pass12345")
+    client.post(f"/requests/{request_id}/cancel")
+    client.get("/logout")
+
+    login(client, "twicemgr@test.com", "pass12345")
+    response = client.post(f"/manage/{request_id}/approve", data={"comment": "ok"})
+    assert response.status_code == 400
+    with client.application.app_context():
+        assert db.session.get(LeaveRequest, request_id).status == "Cancelled"
+        assert User.query.filter_by(email="twiceemp@test.com").first().leave_balance == 24
+
+
+def test_cannot_cancel_approved_request(client):
+    request_id = submit_request_for_manager(client)
+    client.post(f"/manage/{request_id}/approve", data={"comment": "ok"})
+    client.get("/logout")
+
+    login(client, "twiceemp@test.com", "pass12345")
+    response = client.post(f"/requests/{request_id}/cancel")
+    assert response.status_code == 400
+    with client.application.app_context():
+        assert db.session.get(LeaveRequest, request_id).status == "Approved"
+
+
+def test_cannot_cancel_someone_elses_request(client):
+    register(client, "Owner User", "owneruser@test.com", "pass12345", "Employee")
+    apply_for(client, "2026-08-03", "2026-08-03", "Not yours")
+    with client.application.app_context():
+        request_id = LeaveRequest.query.filter_by(reason="Not yours").first().id
+    client.get("/logout")
+
+    register(client, "Other User", "otheruser@test.com", "pass12345", "Employee")
+    response = client.post(f"/requests/{request_id}/cancel")
+    assert response.status_code == 403
+    with client.application.app_context():
+        assert db.session.get(LeaveRequest, request_id).status == "Pending"
+
+
+def test_manager_apply_returns_to_apply_page(client):
+    register(client, "Boss", "boss@test.com", "pass12345", "Manager")
+    with client.application.app_context():
+        boss_id = User.query.filter_by(email="boss@test.com").first().id
+    register(client, "Report", "report@test.com", "pass12345", "Employee", manager_id=boss_id)
+    client.get("/logout")
+    login(client, "boss@test.com", "pass12345")
+
+    response = apply_for(client, "2026-08-03", "2026-08-03", "Manager leave")
+    assert response.status_code == 302
+    assert response.location == "/apply"
+    assert b"2026-08-03" in client.get("/apply").data
  
     
