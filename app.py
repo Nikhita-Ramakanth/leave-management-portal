@@ -1,8 +1,10 @@
 import os
+import re
+import hashlib
 import secrets
 import smtplib
 from email.mime.text import MIMEText
-from flask import Flask, render_template, request, redirect, flash
+from flask import Flask, render_template, request, redirect, flash, Response
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
 from flask_wtf.csrf import CSRFProtect, CSRFError
@@ -46,12 +48,123 @@ def normalize_email(email):
     return (email or "").strip().lower()
 
 
+# ---------- Organization branding ----------
+
+# Short names that can't be used for an organization's address, because the
+# app or the company website needs them.
+RESERVED_SHORT_NAMES = {
+    "www", "timeoff", "admin", "api", "app", "mail", "email", "smtp", "staging",
+    "sandbox", "test", "dev", "support", "help", "static", "status", "login"
+}
+SHORT_NAME_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$")
+COLOUR_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
+MAX_LOGO_BYTES = 200 * 1024
+DEFAULT_ACCENT = "#4F46E5"
+
+
+def detect_logo_type(data):
+    """Return the image type for PNG, JPEG or WebP files, or None for anything else.
+    The file's own bytes are checked, not its name. SVG is not allowed because it can carry scripts."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _channels(hex_colour):
+    return [int(hex_colour[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+def contrast_with_white(hex_colour):
+    """WCAG contrast ratio between the colour and white (1 = invisible, 21 = black)."""
+    def linear(c):
+        c = c / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (linear(c) for c in _channels(hex_colour))
+    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return 1.05 / (luminance + 0.05)
+
+
+def mix_colour(hex_colour, target, amount):
+    """Blend the colour towards target (0-255) by amount (0-1)."""
+    mixed = [round(c + (target - c) * amount) for c in _channels(hex_colour)]
+    return "#" + "".join(f"{c:02X}" for c in mixed)
+
+
+def read_branding_form(form, files, org=None):
+    """Check the branding fields of the create/edit organization forms.
+    Returns (values, error). error is a message to show on the form, or None."""
+    short_name = (form.get("short_name") or "").strip().lower()
+    if not short_name:
+        return None, "Please enter a short name for the organization's address."
+    if not SHORT_NAME_PATTERN.match(short_name):
+        return None, "The short name can only use lowercase letters, numbers and hyphens (up to 30), and can't start or end with a hyphen."
+    if short_name in RESERVED_SHORT_NAMES:
+        return None, f"The short name \"{short_name}\" is reserved. Please choose another."
+    taken = Organization.query.filter(Organization.short_name == short_name)
+    if org is not None:
+        taken = taken.filter(Organization.id != org.id)
+    if taken.first():
+        return None, f"The short name \"{short_name}\" is already used by another organization."
+
+    colour = (form.get("brand_colour") or "").strip()
+    if colour:
+        if not COLOUR_PATTERN.match(colour):
+            return None, "The brand colour must look like #2A4FCC."
+        colour = colour.upper()
+        if contrast_with_white(colour) < 3:
+            return None, "That brand colour is too light for white button text. Please pick a darker shade."
+    else:
+        colour = None
+
+    values = {
+        "short_name": short_name,
+        "display_name": (form.get("display_name") or "").strip() or None,
+        "brand_colour": colour,
+        "remove_logo": form.get("remove_logo") == "yes",
+        "logo": None,
+        "logo_mimetype": None,
+    }
+
+    upload = files.get("logo") if files else None
+    if upload is not None and upload.filename:
+        data = upload.read(MAX_LOGO_BYTES + 1)
+        if len(data) > MAX_LOGO_BYTES:
+            return None, "The logo must be 200 KB or smaller."
+        mimetype = detect_logo_type(data)
+        if mimetype is None:
+            return None, "The logo must be a PNG, JPG or WebP image."
+        values["logo"] = data
+        values["logo_mimetype"] = mimetype
+    return values, None
+
+
+def sender_name_for(user):
+    """Emails to and about an organization's people come from the organization's name."""
+    return user.organization.brand_name if user.organization else "Timeoff"
+
+
+def apply_branding(org, values):
+    org.short_name = values["short_name"]
+    org.display_name = values["display_name"]
+    org.brand_colour = values["brand_colour"]
+    if values["logo"] is not None:
+        org.logo = values["logo"]
+        org.logo_mimetype = values["logo_mimetype"]
+    elif values["remove_logo"]:
+        org.logo = None
+        org.logo_mimetype = None
+
+
 def error_response(message, status_code=400):
     titles = {400: "Invalid request", 403: "Access denied", 404: "Not found", 429: "Too many attempts"}
     title = titles.get(status_code, "Something went wrong")
     return render_template("error.html", title=title, message=message), status_code
 
-def send_email(to_email, subject, body):
+def send_email(to_email, subject, body, from_name="Timeoff"):
     smtp_email = os.environ.get("SMTP_EMAIL")
     smtp_password = os.environ.get("SMTP_APP_PASSWORD")
     if not smtp_email or not smtp_password:
@@ -59,7 +172,9 @@ def send_email(to_email, subject, body):
         return False
     msg = MIMEText(body)
     msg["Subject"] = subject
-    msg["From"] = f"Timeoff <{smtp_email}>"
+    # Show the organization's name as the sender; keep it to one safe line
+    safe_name = re.sub(r"[\r\n<>\"]", "", from_name or "Timeoff").strip() or "Timeoff"
+    msg["From"] = f"{safe_name} <{smtp_email}>"
     msg["To"] = to_email
     try:
         with smtplib.SMTP("smtp.gmail.com", 587) as server:
@@ -85,6 +200,26 @@ class Organization(db.Model):
     subscription_type = db.Column(db.String(20), nullable=True)
     subscription_status = db.Column(db.String(20), nullable=True)
     subscription_start_date = db.Column(db.Date, nullable=True)
+    # Branding: what the organization's own people see
+    short_name = db.Column(db.String(30), unique=True, nullable=True)
+    display_name = db.Column(db.String(150), nullable=True)
+    brand_colour = db.Column(db.String(7), nullable=True)
+    logo = db.deferred(db.Column(db.LargeBinary, nullable=True))
+    logo_mimetype = db.Column(db.String(20), nullable=True)
+
+    @property
+    def brand_name(self):
+        return self.display_name or self.name
+
+    @property
+    def has_logo(self):
+        return self.logo_mimetype is not None
+
+    @property
+    def accent_colours(self):
+        """The brand colour plus a darker hover shade and a pale background tint."""
+        base = self.brand_colour or DEFAULT_ACCENT
+        return {"accent": base, "hover": mix_colour(base, 0, 0.15), "soft": mix_colour(base, 255, 0.92)}
 
 class OrgRole(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -231,6 +366,26 @@ def create_app(test_config=None):
             return render_template("forgot_password.html", submitted=False, error=message), 429
         return error_response(message, 429)
 
+    @app.context_processor
+    def inject_branding():
+        # People in an organization see its name, logo and colour. The Super Admin and
+        # visitors who aren't logged in see the plain Timeoff look.
+        org = None
+        if current_user.is_authenticated and not current_user.is_super_admin:
+            org = current_user.organization
+        return {"brand": org, "brand_name": org.brand_name if org else "Timeoff"}
+
+    @app.route("/org-logo/<int:org_id>")
+    def org_logo(org_id):
+        org = db.session.get(Organization, org_id)
+        if org is None or not org.is_active or not org.has_logo:
+            return error_response("Not found", 404)
+        response = Response(org.logo, mimetype=org.logo_mimetype)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-cache"
+        response.set_etag(hashlib.sha256(org.logo).hexdigest())
+        return response.make_conditional(request)
+
     @app.errorhandler(CSRFError)
     def handle_csrf_error(e):
         return error_response("This form has expired. Please go back, refresh the page and try again.", 400)
@@ -317,6 +472,7 @@ def create_app(test_config=None):
             send_email(
                 to_email=current_user.manager.email,
                 subject=f"New leave request from {current_user.name}",
+                from_name=sender_name_for(current_user),
                 body=f"{current_user.name} has submitted a {new_request.leave_type} leave request from {new_request.start_date} to {new_request.end_date}.\n\nReason: {new_request.reason}\n\nReview it at {request.host_url}manage"
             )
             flash(f"Request sent to {current_user.manager.name} for {days_requested} business day{'s' if days_requested != 1 else ''}.")
@@ -341,6 +497,7 @@ def create_app(test_config=None):
             send_email(
                 to_email=current_user.manager.email,
                 subject=f"{current_user.name} cancelled a leave request",
+                from_name=sender_name_for(current_user),
                 body=f"{current_user.name} cancelled their {leave_request.leave_type} leave request from {leave_request.start_date} to {leave_request.end_date}. No action is needed."
             )
         flash("Request cancelled.")
@@ -467,6 +624,7 @@ def create_app(test_config=None):
         send_email(
             to_email=leave_request.user.email,
             subject="Your leave request was approved",
+            from_name=sender_name_for(leave_request.user),
             body=f"Your {leave_request.leave_type} leave request from {leave_request.start_date} to {leave_request.end_date} has been approved.\n\nComment: {leave_request.manager_comment}"
         )
 
@@ -487,6 +645,7 @@ def create_app(test_config=None):
         send_email(
             to_email=leave_request.user.email,
             subject="Your leave request was rejected",
+            from_name=sender_name_for(leave_request.user),
             body=f"Your {leave_request.leave_type} leave request from {leave_request.start_date} to {leave_request.end_date} was rejected.\n\nComment: {leave_request.manager_comment}"
         )
 
@@ -702,7 +861,12 @@ def create_app(test_config=None):
                 Organization.id != org.id
             ).first()
             if existing:
-                return error_response("An organization with this name already exists", 400)
+                return render_template("edit_organization.html", org=org, form=request.form,
+                                       error="An organization with this name already exists."), 400
+            branding, error = read_branding_form(request.form, request.files, org)
+            if error:
+                return render_template("edit_organization.html", org=org, form=request.form, error=error), 400
+            apply_branding(org, branding)
             org.name = request.form["name"]
             org.industry = request.form.get("industry") or None
             org.contact_email = request.form.get("contact_email") or None
@@ -714,7 +878,7 @@ def create_app(test_config=None):
             org.subscription_status = request.form.get("subscription_status") or None
             db.session.commit()
             return redirect("/super-admin")
-        return render_template("edit_organization.html", org=org)
+        return render_template("edit_organization.html", org=org, form=None)
 
     @app.route("/super-admin/organizations/<int:org_id>/roles", methods=["GET", "POST"])
     @login_required
@@ -823,8 +987,9 @@ def create_app(test_config=None):
             invite_link = f"{request.host_url}register?invite={token}"
             email_sent = send_email(
                 to_email=normalize_email(request.form["email"]),
-                subject=f"You're invited to Timeoff",
-                body=f"Hi {request.form['name']},\n\nYou've been invited to join Timeoff. Click the link below to complete your registration and set your password:\n\n{invite_link}\n\nThis link expires in 7 days."
+                subject=f"You're invited to {current_user.organization.brand_name} on Timeoff",
+                from_name=sender_name_for(current_user),
+                body=f"Hi {request.form['name']},\n\nYou've been invited to join {current_user.organization.brand_name} on Timeoff. Click the link below to complete your registration and set your password:\n\n{invite_link}\n\nThis link expires in 7 days."
             )
             return render_template("invite_created.html", invite_link=invite_link, email_sent=email_sent)
 
@@ -866,6 +1031,7 @@ def create_app(test_config=None):
                 send_email(
                     to_email=user.email,
                     subject="Reset your Timeoff password",
+                    from_name=sender_name_for(user),
                     body=f"Hi {user.name},\n\nClick the link below to reset your password. This link expires in 1 hour.\n\n{reset_link}\n\nIf you didn't request this, you can safely ignore this email."
                 )
             return render_template("forgot_password.html", submitted=True)
@@ -946,7 +1112,11 @@ def create_app(test_config=None):
             return error_response("Access denied - Super Admins only", 403)
         if request.method == "POST":
             if Organization.query.filter_by(name=request.form["name"]).first():
-                return error_response("An organization with this name already exists", 400)
+                return render_template("create_organization.html", form=request.form,
+                                       error="An organization with this name already exists."), 400
+            branding, error = read_branding_form(request.form, request.files)
+            if error:
+                return render_template("create_organization.html", form=request.form, error=error), 400
             new_org = Organization(
                 name=request.form["name"],
                 industry=request.form.get("industry") or None,
@@ -958,10 +1128,11 @@ def create_app(test_config=None):
                 subscription_type=request.form.get("subscription_type") or None,
                 subscription_status=request.form.get("subscription_status") or None
             )
+            apply_branding(new_org, branding)
             db.session.add(new_org)
             db.session.commit()
             return redirect(f"/super-admin/organizations/{new_org.id}/setup")
-        return render_template("create_organization.html")
+        return render_template("create_organization.html", form={})
 
     @app.route("/super-admin/organizations/<int:org_id>/setup")
     @login_required

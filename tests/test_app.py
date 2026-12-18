@@ -462,6 +462,7 @@ def test_super_admin_can_create_organization(client):
 
     response = client.post("/super-admin/organizations/new", data={
         "name": "Acme Corp",
+        "short_name": "acme",
         "industry": "Healthcare",
         "subscription_type": "Monthly",
         "subscription_status": "Trial"
@@ -586,8 +587,8 @@ def test_duplicate_organization_name_rejected_on_create(client):
 
     login(client, "supertest5@test.com", "pass12345")
 
-    client.post("/super-admin/organizations/new", data={"name": "Duplicate Org"})
-    response = client.post("/super-admin/organizations/new", data={"name": "Duplicate Org"})
+    client.post("/super-admin/organizations/new", data={"name": "Duplicate Org", "short_name": "dup"})
+    response = client.post("/super-admin/organizations/new", data={"name": "Duplicate Org", "short_name": "dup2"})
     assert response.status_code == 400
 
     with client.application.app_context():
@@ -613,7 +614,7 @@ def test_duplicate_organization_name_rejected_on_edit(client):
 
     login(client, "supertest6@test.com", "pass12345")
 
-    response = client.post(f"/super-admin/organizations/{org_b_id}/edit", data={"name": "Org A"})
+    response = client.post(f"/super-admin/organizations/{org_b_id}/edit", data={"name": "Org A", "short_name": "orgb"})
     assert response.status_code == 400
 
     with client.application.app_context():
@@ -710,6 +711,7 @@ def test_super_admin_can_edit_organization(client):
 
     response = client.post(f"/super-admin/organizations/{org_id}/edit", data={
         "name": "Edit Test Org",
+        "short_name": "edittest",
         "subscription_status": "Active",
         "employee_count": "75"
     })
@@ -1825,7 +1827,7 @@ def test_pages_use_the_timeoff_name(client):
 
 def test_invite_email_uses_the_timeoff_name(client, monkeypatch):
     sent = []
-    monkeypatch.setattr("app.send_email", lambda to_email, subject, body: sent.append((subject, body)) or True)
+    monkeypatch.setattr("app.send_email", lambda to_email, subject, body, **kwargs: sent.append((subject, body)) or True)
 
     register(client, "Brand Admin", "brandadmin@test.com", "pass12345", "Employee")
     with client.application.app_context():
@@ -1953,3 +1955,258 @@ def test_forgot_password_works_with_capital_letters_in_email(client):
         from app import PasswordReset
         reset = PasswordReset.query.join(User).filter(User.email == "caseforgot@test.com").first()
         assert reset is not None
+
+# ---------- Organization branding ----------
+
+import io
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
+JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 100
+
+
+def make_super_admin(client, email="brandsuper@test.com"):
+    register(client, "Brand Super", email, "pass12345", "Employee")
+    with client.application.app_context():
+        user = User.query.filter_by(email=email).first()
+        user.is_super_admin = True
+        user.organization_id = None
+        db.session.commit()
+    login(client, email, "pass12345")
+
+
+def create_org_form(**overrides):
+    data = {"name": "Brand Org", "short_name": "brandorg"}
+    data.update(overrides)
+    return data
+
+
+def get_org(client, name):
+    with client.application.app_context():
+        from app import Organization
+        org = Organization.query.filter_by(name=name).first()
+        if org is not None:
+            db.session.expunge(org)
+        return org
+
+
+def test_create_organization_saves_branding(client):
+    make_super_admin(client)
+    response = client.post("/super-admin/organizations/new", data=create_org_form(
+        short_name="  Acme-HQ ",
+        display_name="Acme Corporation",
+        brand_colour="#1a5e3a",
+        logo=(io.BytesIO(PNG_BYTES), "logo.png"),
+    ), content_type="multipart/form-data")
+    assert response.status_code == 302
+
+    with client.application.app_context():
+        from app import Organization
+        org = Organization.query.filter_by(name="Brand Org").first()
+        assert org.short_name == "acme-hq"
+        assert org.display_name == "Acme Corporation"
+        assert org.brand_colour == "#1A5E3A"
+        assert org.logo == PNG_BYTES
+        assert org.logo_mimetype == "image/png"
+
+
+@pytest.mark.parametrize("short_name, message", [
+    ("", b"short name"),
+    ("Has Spaces", b"lowercase letters"),
+    ("-acme", b"lowercase letters"),
+    ("www", b"reserved"),
+])
+def test_create_organization_rejects_bad_short_name_on_the_form(client, short_name, message):
+    make_super_admin(client)
+    response = client.post("/super-admin/organizations/new", data=create_org_form(short_name=short_name))
+    assert response.status_code == 400
+    assert message in response.data
+    # Stays on the same form with what was typed still filled in
+    assert b"Create organization" in response.data
+    assert b'value="Brand Org"' in response.data
+    assert get_org(client, "Brand Org") is None
+
+
+def test_short_name_must_be_unique(client):
+    make_super_admin(client)
+    client.post("/super-admin/organizations/new", data=create_org_form(name="First", short_name="acme"))
+    response = client.post("/super-admin/organizations/new", data=create_org_form(name="Second", short_name="ACME"))
+    assert response.status_code == 400
+    assert b"already used" in response.data
+    assert get_org(client, "Second") is None
+
+
+def test_duplicate_organization_name_shows_on_the_form(client):
+    make_super_admin(client)
+    client.post("/super-admin/organizations/new", data=create_org_form(name="Same Name", short_name="one"))
+    response = client.post("/super-admin/organizations/new", data=create_org_form(name="Same Name", short_name="two"))
+    assert response.status_code == 400
+    assert b"already exists" in response.data
+    assert b"Create organization" in response.data
+
+
+def test_too_light_brand_colour_rejected(client):
+    make_super_admin(client)
+    response = client.post("/super-admin/organizations/new", data=create_org_form(brand_colour="#FFFF66"))
+    assert response.status_code == 400
+    assert b"too light" in response.data
+    assert get_org(client, "Brand Org") is None
+
+
+@pytest.mark.parametrize("filename, content, message", [
+    ("logo.svg", b"<svg onload='alert(1)'></svg>", b"PNG, JPG or WebP"),
+    ("logo.png", b"not really an image", b"PNG, JPG or WebP"),
+    ("big.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * (200 * 1024), b"200 KB"),
+], ids=["svg", "not-an-image", "too-big"])
+def test_bad_logo_rejected(client, filename, content, message):
+    make_super_admin(client)
+    response = client.post("/super-admin/organizations/new", data=create_org_form(
+        logo=(io.BytesIO(content), filename)
+    ), content_type="multipart/form-data")
+    assert response.status_code == 400
+    assert message in response.data
+    assert get_org(client, "Brand Org") is None
+
+
+def test_edit_organization_keeps_replaces_and_removes_logo(client):
+    make_super_admin(client)
+    client.post("/super-admin/organizations/new", data=create_org_form(
+        logo=(io.BytesIO(PNG_BYTES), "logo.png")
+    ), content_type="multipart/form-data")
+    org_id = get_org(client, "Brand Org").id
+    edit_url = f"/super-admin/organizations/{org_id}/edit"
+
+    # No new file: the logo stays
+    client.post(edit_url, data=create_org_form(display_name="Renamed"))
+    org = get_org(client, "Brand Org")
+    assert org.display_name == "Renamed"
+    assert org.logo_mimetype == "image/png"
+
+    # New file: the logo is replaced
+    client.post(edit_url, data=create_org_form(logo=(io.BytesIO(JPEG_BYTES), "logo.jpg")),
+                content_type="multipart/form-data")
+    assert get_org(client, "Brand Org").logo_mimetype == "image/jpeg"
+
+    # Remove ticked: the logo goes
+    client.post(edit_url, data=create_org_form(remove_logo="yes"))
+    assert get_org(client, "Brand Org").logo_mimetype is None
+
+
+def test_edit_organization_error_shows_on_the_form(client):
+    make_super_admin(client)
+    client.post("/super-admin/organizations/new", data=create_org_form(name="Taken", short_name="taken"))
+    client.post("/super-admin/organizations/new", data=create_org_form(name="Mine", short_name="mine"))
+    org_id = get_org(client, "Mine").id
+
+    response = client.post(f"/super-admin/organizations/{org_id}/edit",
+                           data=create_org_form(name="Mine", short_name="taken", industry="Retail"))
+    assert response.status_code == 400
+    assert b"already used" in response.data
+    assert b'value="Retail"' in response.data
+    assert get_org(client, "Mine").short_name == "mine"
+
+
+def brand_member_org(client):
+    """Register an employee and give their organization full branding."""
+    register(client, "Brand Member", "brandmember@test.com", "pass12345", "Employee")
+    with client.application.app_context():
+        user = User.query.filter_by(email="brandmember@test.com").first()
+        org = user.organization
+        org.short_name = "acme"
+        org.display_name = "Acme Corporation"
+        org.brand_colour = "#1A5E3A"
+        org.logo = PNG_BYTES
+        org.logo_mimetype = "image/png"
+        org.contact_email = "hr@acme.example"
+        db.session.commit()
+        return org.id
+
+
+def test_organization_people_see_their_branding(client):
+    org_id = brand_member_org(client)
+    login(client, "brandmember@test.com", "pass12345")
+
+    page = client.get("/").data
+    assert b"Acme Corporation" in page
+    assert b"--accent: #1A5E3A" in page
+    assert f"/org-logo/{org_id}".encode() in page
+    assert b"<title>My leave \xe2\x80\x94 Acme Corporation</title>" in page
+    assert b"hr@acme.example" in page
+    assert b"Timeoff by" in page and b"https://itsanira.in" in page
+
+
+def test_super_admin_and_visitors_see_plain_timeoff(client):
+    brand_member_org(client)
+    client.get("/logout")
+    page = client.get("/login").data
+    assert b"--accent:" not in page
+    assert b"Acme Corporation" not in page
+    assert b"Timeoff by" in page
+
+    make_super_admin(client)
+    page = client.get("/super-admin").data
+    assert b"--accent:" not in page
+    assert b"Timeoff" in page
+
+
+def test_org_logo_is_served_safely(client):
+    org_id = brand_member_org(client)
+    response = client.get(f"/org-logo/{org_id}")
+    assert response.status_code == 200
+    assert response.data == PNG_BYTES
+    assert response.mimetype == "image/png"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+    # Unchanged logo: the browser can reuse its copy
+    again = client.get(f"/org-logo/{org_id}", headers={"If-None-Match": response.headers["ETag"]})
+    assert again.status_code == 304
+
+
+def test_org_logo_hidden_for_switched_off_or_missing(client):
+    org_id = brand_member_org(client)
+    with client.application.app_context():
+        from app import Organization
+        db.session.get(Organization, org_id).is_active = False
+        db.session.commit()
+    assert client.get(f"/org-logo/{org_id}").status_code == 404
+    assert client.get("/org-logo/9999").status_code == 404
+
+
+def test_invite_email_comes_from_the_organization(client, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.send_email",
+                        lambda to_email, subject, body, from_name="Timeoff": sent.append((subject, body, from_name)) or True)
+    brand_member_org(client)
+    with client.application.app_context():
+        from app import OrgRole
+        admin = User.query.filter_by(email="brandmember@test.com").first()
+        admin.role = "Admin"
+        role = OrgRole(organization_id=admin.organization_id, title="Inv Role", level=1)
+        db.session.add(role)
+        db.session.commit()
+        role_id = role.id
+    login(client, "brandmember@test.com", "pass12345")
+
+    client.post("/invite", data={"name": "Newbie", "email": "newbie@test.com", "org_role_id": role_id})
+    subject, body, from_name = sent[0]
+    assert "Acme Corporation" in subject and "Acme Corporation" in body
+    assert from_name == "Acme Corporation"
+
+
+def test_send_email_sender_name_cannot_break_the_header(monkeypatch):
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, *args): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def starttls(self): pass
+        def login(self, *args): pass
+        def send_message(self, msg): captured["from"] = msg["From"]
+
+    monkeypatch.setenv("SMTP_EMAIL", "sender@example.com")
+    monkeypatch.setenv("SMTP_APP_PASSWORD", "x")
+    monkeypatch.setattr("app.smtplib.SMTP", FakeSMTP)
+    from app import send_email
+    send_email("a@example.com", "Hi", "Body", from_name='Evil\r\nBcc: x@y.com <"')
+    assert "\n" not in captured["from"] and "Bcc:" in captured["from"]
+    assert captured["from"].endswith("<sender@example.com>")

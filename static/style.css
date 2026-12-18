@@ -358,3 +358,20 @@ td.mono { font-family: 'IBM Plex Mono', monospace; font-size: 13px; color: var(-
   color: var(--muted);
   font-family: 'IBM Plex Mono', monospace;
 }
+/* Organization logo in the top bar */
+.brand-logo {
+  height: 30px;
+  max-width: 120px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+/* Small footer on every page: the org's support contact and "Timeoff by ITSAnira" */
+.app-footer {
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 24px 16px 32px;
+}
+.app-footer div + div { margin-top: 4px; }
+.app-footer a { color: var(--muted); text-decoration: underline; }

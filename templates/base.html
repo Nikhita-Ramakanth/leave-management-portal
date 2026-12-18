@@ -1,19 +1,28 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <title>{% block title %}Timeoff{% endblock %}</title>
+    <title>{% block title %}{{ brand_name }}{% endblock %}</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    {% if brand %}
+    {% set colours = brand.accent_colours %}
+    <style>:root { --accent: {{ colours.accent }}; --accent-hover: {{ colours.hover }}; --accent-soft: {{ colours.soft }}; }</style>
+    {% if brand.has_logo %}<link rel="icon" href="/org-logo/{{ brand.id }}">{% endif %}
+    {% endif %}
 </head>
 <body>
     <div class="topbar">
         <div class="topbar-inner">
             <a href="/" class="brand" style="text-decoration: none;">
+                {% if brand and brand.has_logo %}
+                <img src="/org-logo/{{ brand.id }}" alt="" class="brand-logo">
+                {% else %}
                 <div class="brand-mark">
-                    <svg width="16" height="16" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="none" stroke="#4F46E5" stroke-width="2"/><path d="M10 5.5 L10 10 L13.5 12" stroke="#4F46E5" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+                    <svg width="16" height="16" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--accent)" stroke-width="2"/><path d="M10 5.5 L10 10 L13.5 12" stroke="var(--accent)" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
                 </div>
-                Timeoff
+                {% endif %}
+                {{ brand_name }}
             </a>
             {% if current_user.is_authenticated and current_user.is_super_admin %}
             <div class="nav-spacer"></div>
@@ -36,7 +45,6 @@
                 {% endif %}
             </div>
             <div class="nav-spacer"></div>
-            <span class="muted">{{ current_user.organization.name }}</span>
             <span class="balance-pill">{{ current_user.leave_balance }} days left</span>
             <div class="nav-links">
                 <span class="muted">{{ current_user.name }}</span>
@@ -49,5 +57,16 @@
     <div class="page">
         {% block content %}{% endblock %}
     </div>
+
+    <footer class="app-footer">
+        {% if brand and (brand.contact_email or brand.contact_phone) %}
+        <div>Need help? Contact {{ brand.brand_name }}:
+            {% if brand.contact_email %}<a href="mailto:{{ brand.contact_email }}">{{ brand.contact_email }}</a>{% endif %}
+            {% if brand.contact_email and brand.contact_phone %} · {% endif %}
+            {% if brand.contact_phone %}{{ brand.contact_phone }}{% endif %}
+        </div>
+        {% endif %}
+        <div>Timeoff by <a href="https://itsanira.in" target="_blank" rel="noopener">ITSAnira</a></div>
+    </footer>
 </body>
 </html>

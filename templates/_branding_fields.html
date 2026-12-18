@@ -1,0 +1,28 @@
+{# Branding fields shared by the create and edit organization forms.
+   val(name) gives the value to show: what was just typed, or what is saved. #}
+<h2 style="margin-top: 24px;">Branding</h2>
+<p class="subtitle">What this organization's people see: their name, logo and colour instead of Timeoff's.</p>
+
+<label for="short_name">Short name for their address</label>
+<input type="text" id="short_name" name="short_name" value="{{ val('short_name') }}" placeholder="acme"
+       required maxlength="30" pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+       title="Lowercase letters, numbers and hyphens only">
+<p class="muted" style="margin-top: -8px;">Their address will be <strong>{{ val('short_name') or 'acme' }}.timeoff.itsanira.in</strong>. Lowercase letters, numbers and hyphens only.</p>
+
+<label for="display_name">Display name</label>
+<input type="text" id="display_name" name="display_name" value="{{ val('display_name') }}" maxlength="150" placeholder="Acme Corporation">
+<p class="muted" style="margin-top: -8px;">How the company wants its name shown. Leave blank to use the organization name.</p>
+
+<label for="brand_colour">Brand colour</label>
+<input type="color" id="brand_colour" name="brand_colour" value="{{ val('brand_colour') or '#4F46E5' }}" style="height: 42px; padding: 4px;">
+<p class="muted" style="margin-top: -8px;">Used for buttons and links. Pick a darker shade so white button text stays readable.</p>
+
+<label for="logo">Logo</label>
+{% if org and org.has_logo %}
+<div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
+    <img src="/org-logo/{{ org.id }}" alt="Current logo" style="height: 40px; max-width: 160px; object-fit: contain;">
+    <label style="margin: 0; font-weight: 400;"><input type="checkbox" name="remove_logo" value="yes" style="width: auto;"> Remove logo</label>
+</div>
+{% endif %}
+<input type="file" id="logo" name="logo" accept="image/png,image/jpeg,image/webp">
+<p class="muted" style="margin-top: -8px;">PNG, JPG or WebP, up to 200 KB. A square or wide logo works best.</p>

@@ -1,50 +1,58 @@
 {% extends "base.html" %}
-{% block title %}Create Organization — Timeoff{% endblock %}
+{% block title %}Create Organization — {{ brand_name }}{% endblock %}
 {% block content %}
+{% macro val(name) %}{{ form.get(name, '') }}{% endmacro %}
+{% set org = none %}
 
 <div class="card" style="max-width: 520px; margin: 40px auto;">
     <h1>Create organization</h1>
-    <p class="subtitle">Only the name is required — everything else can be added later.</p>
+    <p class="subtitle">The name and short name are required. Everything else can be added later.</p>
 
-    <form method="POST">
+    {% if error %}
+    <div class="form-error" role="alert">{{ error }}</div>
+    {% endif %}
+
+    <form method="POST" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="name">Organization name</label>
-        <input type="text" id="name" name="name" placeholder="Acme Corp" required>
+        <input type="text" id="name" name="name" value="{{ val('name') }}" placeholder="Acme Corp" required>
 
         <label for="industry">Industry</label>
-        <input type="text" id="industry" name="industry" placeholder="Healthcare">
+        <input type="text" id="industry" name="industry" value="{{ val('industry') }}" placeholder="Healthcare">
 
         <label for="contact_email">Contact email</label>
-        <input type="email" id="contact_email" name="contact_email" placeholder="ops@acmecorp.com">
+        <input type="email" id="contact_email" name="contact_email" value="{{ val('contact_email') }}" placeholder="ops@acmecorp.com">
 
         <label for="contact_phone">Contact phone</label>
-        <input type="text" id="contact_phone" name="contact_phone" placeholder="+91 98765 43210">
+        <input type="text" id="contact_phone" name="contact_phone" value="{{ val('contact_phone') }}" placeholder="+91 98765 43210">
 
         <label for="address">Address</label>
-        <input type="text" id="address" name="address" placeholder="123 Business Park, Hyderabad">
+        <input type="text" id="address" name="address" value="{{ val('address') }}" placeholder="123 Business Park, Hyderabad">
 
         <label for="website">Website</label>
-        <input type="text" id="website" name="website" placeholder="acmecorp.com">
+        <input type="text" id="website" name="website" value="{{ val('website') }}" placeholder="acmecorp.com">
 
         <label for="employee_count">Employee count</label>
-        <input type="number" id="employee_count" name="employee_count" placeholder="50">
+        <input type="number" id="employee_count" name="employee_count" value="{{ val('employee_count') }}" placeholder="50">
 
         <label for="subscription_type">Subscription type</label>
         <select id="subscription_type" name="subscription_type">
             <option value="">Select...</option>
-            <option value="Monthly">Monthly</option>
-            <option value="Quarterly">Quarterly</option>
-            <option value="Annually">Annually</option>
+            <option value="Monthly" {% if val('subscription_type') == "Monthly" %}selected{% endif %}>Monthly</option>
+            <option value="Quarterly" {% if val('subscription_type') == "Quarterly" %}selected{% endif %}>Quarterly</option>
+            <option value="Annually" {% if val('subscription_type') == "Annually" %}selected{% endif %}>Annually</option>
         </select>
 
         <label for="subscription_status">Subscription status</label>
         <select id="subscription_status" name="subscription_status">
             <option value="">Select...</option>
-            <option value="Trial">Trial</option>
-            <option value="Active">Active</option>
-            <option value="Past Due">Past Due</option>
-            <option value="Cancelled">Cancelled</option>
+            <option value="Trial" {% if val('subscription_status') == "Trial" %}selected{% endif %}>Trial</option>
+            <option value="Active" {% if val('subscription_status') == "Active" %}selected{% endif %}>Active</option>
+            <option value="Past Due" {% if val('subscription_status') == "Past Due" %}selected{% endif %}>Past Due</option>
+            <option value="Cancelled" {% if val('subscription_status') == "Cancelled" %}selected{% endif %}>Cancelled</option>
         </select>
+
+        {% include "_branding_fields.html" %}
 
         <button type="submit" style="width: 100%;">Create organization</button>
     </form>
